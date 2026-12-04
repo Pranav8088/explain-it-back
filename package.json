@@ -1,0 +1,21 @@
+{
+  "name": "explain-it-back",
+  "version": "0.1.0",
+  "description": "Drop-in AI helper that explains pages and code: a chatbot widget (voice, navigation, click-to-explain) and a CLI for code and terminal output. Bring your own API key.",
+  "type": "module",
+  "license": "MIT",
+  "bin": { "explain": "cli/explain.js" },
+  "exports": {
+    "./widget": "./widget/explain-widget.js",
+    "./llm": "./src/llm.js"
+  },
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "test": "node --test test/unit/*.test.mjs",
+    "test:e2e": "node test/e2e/widget.e2e.mjs",
+    "demo": "node test/e2e/serve.mjs"
+  },
+  "devDependencies": {
+    "playwright": "*"
+  }
+}

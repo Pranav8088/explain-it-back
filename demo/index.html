@@ -1,0 +1,16 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Demo shop</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"></head>
+<body>
+  <nav><a href="index.html">Home</a> | <a href="about.html">About us</a> | <a href="#pricing">Pricing</a></nav>
+  <main>
+    <h1>Demo shop</h1>
+    <p>Welcome. This page exists to try the assistant.</p>
+    <h2 id="pricing">Pricing</h2>
+    <p>The Pro plan costs 10 dollars per month and includes unlimited projects.</p>
+    <button id="sub" onclick="document.getElementById('status').textContent='Subscribed!'">Subscribe</button>
+    <p id="status"></p>
+  </main>
+  <explain-widget></explain-widget>
+  <script type="module" src="../widget/explain-widget.js"></script>
+</body></html>
