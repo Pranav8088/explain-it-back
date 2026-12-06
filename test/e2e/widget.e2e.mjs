@@ -103,7 +103,61 @@ try {
     assert.equal(await page.locator('#mic').isVisible(), false);
     await ctx.close();
   }
-  console.log('e2e: all 5 scenarios passed');
+  // 6. "Explain it back" quiz: questions about the page, graded answers, survives navigation, ends itself.
+  {
+    const { page, errors, ctx } = await fresh();
+    const bodies = [];
+    await page.route('https://api.anthropic.com/**', async (route) => {
+      const req = route.request();
+      if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: cors });
+      bodies.push(JSON.parse(req.postData()));
+      return route.fulfill({ status: 200, headers: cors, contentType: 'application/json', body: JSON.stringify({ content: [{ type: 'text', text: `model reply ${bodies.length}` }] }) });
+    });
+    const lastBot = (n) => page.waitForFunction((n) => document.querySelector('explain-widget').shadowRoot.querySelector('#log').textContent.includes(`model reply ${n}`), n);
+    const answer = async (text) => { await page.locator('#input').fill(text); await page.locator('#input').press('Enter'); };
+    await page.goto(base + 'index.html');
+    await page.locator('#fab').click();
+    await page.locator('#gear').click();
+    await page.locator('#key').fill('sk-test-123');
+    await page.locator('#save').click();
+    await page.locator('#quiz').click();
+    await lastBot(1);
+    assert.match(bodies[0].system, /Pro plan costs 10 dollars/);
+    assert.match(bodies[0].system, /ONE question per turn/);
+    assert.match(bodies[0].messages[0].content, /Ask question 1 of 3/);
+    assert.match(await page.locator('#input').getAttribute('placeholder'), /hint/);
+    await answer('go to about us'); // during a quiz this is an answer, not navigation
+    await lastBot(2);
+    assert.ok(page.url().endsWith('index.html'), 'quiz answer did not navigate');
+    assert.match(bodies[1].messages.at(-1).content, /question 1:\n<answer>\ngo to about us/);
+    await page.goto(base + 'about.html'); // quiz state survives a page change
+    await page.waitForSelector('#log .msg');
+    await answer('hint');
+    await lastBot(3);
+    assert.match(bodies[2].messages.at(-1).content, /hint for question 2/);
+    assert.equal(bodies[2].messages.length, 5, 'quiz history restored after navigation');
+    await answer('it subscribes you');
+    await lastBot(4);
+    await answer('skip');
+    await lastBot(5);
+    assert.match(bodies[4].messages.at(-1).content, /last question[\s\S]*score out of 3/);
+    assert.match((await log(page)).at(-1), /Quiz finished/);
+    assert.match(await page.locator('#input').getAttribute('placeholder'), /go to pricing/);
+    assert.deepEqual(errors, []);
+    await ctx.close();
+  }
+
+  // 7. Quiz without a key explains what is needed instead of failing.
+  {
+    const { page, ctx } = await fresh();
+    await page.goto(base + 'index.html');
+    await page.locator('#fab').click();
+    await page.locator('#input').fill('quiz me');
+    await page.locator('#send').click();
+    assert.match((await log(page)).at(-1), /API key.*quiz/);
+    await ctx.close();
+  }
+  console.log('e2e: all 7 scenarios passed');
 } finally {
   await browser.close();
   server.close();

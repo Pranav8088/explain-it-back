@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { extractImports, buildGraph } from '../../cli/graph.js';
 
@@ -25,12 +25,13 @@ test('extractImports keeps only relative specifiers', () => {
 
 test('buildGraph follows imports to the requested depth', () => {
   const d = fixture();
+  const rel = (f) => f.path.slice(d.length + 1).split(sep).join('/'); // OS-independent
   const g1 = buildGraph(join(d, 'main.js'), { depth: 1 });
-  assert.deepEqual(g1.files.map((f) => f.path.slice(d.length + 1)), ['main.js', 'lib/a.js', 'lib/b.js']);
+  assert.deepEqual(g1.files.map(rel), ['main.js', 'lib/a.js', 'lib/b.js']);
   const g2 = buildGraph(join(d, 'main.js'), { depth: 2 });
-  assert.ok(g2.files.some((f) => f.path.endsWith('lib/c.js')));
+  assert.ok(g2.files.some((f) => rel(f) === 'lib/c.js'));
   assert.equal(buildGraph(join(d, 'main.js'), { depth: 0 }).files.length, 1);
-  assert.deepEqual(buildGraph(join(d, 'svc.py')).files.map((f) => f.path.slice(d.length + 1)), ['svc.py', 'util.py']);
+  assert.deepEqual(buildGraph(join(d, 'svc.py')).files.map(rel), ['svc.py', 'util.py']);
 });
 
 test('CLI --dry-run prints a prompt with numbered lines, neighbours and context-cmd output', () => {
@@ -41,6 +42,12 @@ test('CLI --dry-run prints a prompt with numbered lines, neighbours and context-
   assert.match(out, /<imported_file path="[^"]*lib\/a.js"/);
   assert.match(out, /GRAPH-OUTPUT .*main\.js/);
   assert.match(out, /why\?/);
+});
+
+test('--context-cmd passes the file as one clean argument on every OS (no literal quotes)', () => {
+  const d = fixture();
+  const out = execFileSync('node', [join(import.meta.dirname, '../../cli/explain.js'), join(d, 'main.js'), '--dry-run', '--context-cmd', 'node -p "\'ARG=\' + process.argv[1]" {file}'], { encoding: 'utf8' });
+  assert.ok(out.includes(`ARG=${join(d, 'main.js')}\n`), out.split('<extra_context>')[1]);
 });
 
 test('CLI --stdin dry-run and missing-key error', () => {

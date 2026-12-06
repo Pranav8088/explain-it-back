@@ -1,21 +1,59 @@
 {
   "name": "explain-it-back",
-  "version": "0.1.0",
-  "description": "Drop-in AI helper that explains pages and code: a chatbot widget (voice, navigation, click-to-explain) and a CLI for code and terminal output. Bring your own API key.",
+  "version": "0.3.0",
+  "description": "Open-source on-screen assistant that explains how your app works: click anything to trace it from UI to handler, API, backend and database, and learn what, how, why, the design decisions and how to improve it. Any language. User and developer modes, quiz mode, bring your own AI (incl. local models).",
   "type": "module",
   "license": "MIT",
-  "bin": { "explain": "cli/explain.js" },
+  "bin": {
+    "explain": "cli/explain.js",
+    "explain-it-back": "cli/explain.js"
+  },
   "exports": {
     "./widget": "./widget/explain-widget.js",
-    "./llm": "./src/llm.js"
+    "./llm": "./src/llm.js",
+    "./quiz": "./src/quiz.js",
+    "./server": "./server/explain-server.js",
+    "./indexer": "./src/indexer/build.js",
+    "./retrieve": "./src/retrieve.js"
   },
-  "engines": { "node": ">=20" },
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "test": "node --test test/unit/*.test.mjs",
-    "test:e2e": "node test/e2e/widget.e2e.mjs",
-    "demo": "node test/e2e/serve.mjs"
+    "test:e2e": "node test/e2e/widget.e2e.mjs && node test/e2e/devmode.e2e.mjs",
+    "demo": "node demo/shop/run.mjs",
+    "demo:page-only": "node test/e2e/serve.mjs",
+    "prepublishOnly": "npm test"
   },
   "devDependencies": {
     "playwright": "*"
-  }
+  },
+  "files": [
+    "cli/",
+    "src/",
+    "server/",
+    "widget/",
+    "templates/",
+    "README.md",
+    "LICENSE",
+    "CONTRIBUTING.md"
+  ],
+  "keywords": [
+    "ai",
+    "code-explanation",
+    "onboarding",
+    "chatbot",
+    "widget",
+    "developer-tools",
+    "code-review",
+    "bug-finding",
+    "knowledge-graph",
+    "graphify",
+    "tree-sitter",
+    "llm",
+    "claude",
+    "openai",
+    "ollama"
+  ]
 }

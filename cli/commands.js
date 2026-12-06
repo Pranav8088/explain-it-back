@@ -1,0 +1,470 @@
+// Repo-level CLI commands: index, serve, ask, overview.
+import http from 'node:http';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { createStaticHandler } from '../server/static-files.js';
+import { buildIndex, skipPath } from '../src/indexer/build.js';
+import { findGraph, mergeGraphFile, runGraphify } from '../src/indexer/graphify.js';
+import { retrieveForDev, overviewContext } from '../src/retrieve.js';
+import { LENSES, devSystemPrompt, overviewSystemPrompt } from '../src/prompts.js';
+import { ask } from '../src/llm.js';
+import { createExplainHandler, llmFromEnv } from '../server/explain-server.js';
+import { execFileSync as run } from 'node:child_process';
+import { existsSync, statSync } from 'node:fs';
+import { languageFor } from '../src/indexer/languages.js';
+import { extractSymbols, redact } from '../src/indexer/extract.js';
+import { formatSignals, scanSignals } from '../src/signals.js';
+
+export const DEFAULT_INDEX = '.explain/index.json';
+
+/**
+ * @param {boolean|'auto'} [graphify]  true: build the graphify graph first; 'auto': use one if the repo has it; false: never
+ * @param {string} [graph]             explicit path to a graphify graph.json
+ */
+export function cmdIndex({ dir = '.', out, noSource = false, maxFiles = 5000, graphify = 'auto', graph, log = console.log }) {
+  const root = resolve(dir);
+  const outPath = resolve(out || join(root, DEFAULT_INDEX));
+  const t = Date.now();
+  const index = buildIndex(root, { includeSource: !noSource, maxFiles, log });
+  let graphPath = graph ? resolve(graph) : null;
+  if (!graphPath && graphify === true) graphPath = runGraphify(root, { log });
+  else if (!graphPath && graphify !== false) graphPath = findGraph(root);
+  let merged = '';
+  if (graphPath) {
+    mergeGraphFile(index, graphPath, root);
+    index.stats.symbols = index.symbols.length;
+    const g = index.graph.stats;
+    merged = (`  merged graphify graph (${g.nodes} nodes, ${g.edges} edges): ${g.matched} symbols confirmed, ${g.added} added, ${g.calls} new call links, ${g.rationale} rationale notes, ${index.graph.communities.length} modules`);
+  }
+  mkdirSync(dirname(outPath), { recursive: true });
+  writeFileSync(outPath, JSON.stringify(index));
+  const langs = Object.entries(index.stats.languages).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k} ${v}`).join(', ');
+  log(`Indexed ${index.stats.files} files (${langs}) in ${((Date.now() - t) / 1000).toFixed(1)}s`);
+  log(`  ${index.stats.symbols} functions/classes, ${index.calls.length} call links, ${index.routes.length} routes, ${index.clientCalls.length} frontend->API calls, ${index.docs.length} doc sections`);
+  if (merged) log(merged);
+  log(`  wrote ${outPath}${noSource ? ' (no source code: user mode only)' : ''}`);
+  let ignored = false;
+  try { ignored = /^\.explain\/?\s*$/m.test(readFileSync(join(root, '.gitignore'), 'utf8')); } catch {}
+  if (!noSource) log(`  It contains source code (secrets are redacted). Serve it only from your own server${ignored ? '.' : ', and add .explain/ to .gitignore so it is not committed.'}`);
+  return { index, outPath };
+}
+
+export function loadIndex(path = DEFAULT_INDEX) {
+  try {
+    return JSON.parse(readFileSync(path, 'utf8'));
+  } catch {
+    throw new Error(`No code index at ${path}. Run "explain index" in your repo first.`);
+  }
+}
+
+function llmOrThrow() {
+  const llm = llmFromEnv();
+  if (!llm || (!llm.apiKey && !llm.baseUrl)) throw new Error('Set ANTHROPIC_API_KEY, OPENAI_API_KEY or OPENAI_BASE_URL (or use --dry-run to see the prompt).');
+  return llm;
+}
+
+export async function cmdAsk({ question, indexPath, lens = 'explain', dryRun, model }) {
+  if (!question) throw new Error('Usage: explain ask "how does checkout work?"');
+  if (!LENSES[lens] || lens === 'quiz') throw new Error(`--lens must be one of: ${Object.keys(LENSES).filter((l) => l !== 'quiz').join(', ')}`);
+  const index = loadIndex(indexPath);
+  const r = retrieveForDev(index, { question });
+  const system = devSystemPrompt({ context: r.context, lens });
+  if (dryRun) return `SYSTEM:\n${system}\n\nUSER:\n${question}`;
+  const llm = llmOrThrow();
+  const text = await ask({ ...llm, model: model || llm.model, system, messages: [{ role: 'user', content: question }], maxTokens: 1800 });
+  return text + (r.sources.length ? '\n\nSources:\n' + r.sources.map((s) => `  ${s.file}:${s.line}  ${s.name || ''}`).join('\n') : '');
+}
+
+export async function cmdOverview({ indexPath, dryRun, model }) {
+  const index = loadIndex(indexPath);
+  const { context } = overviewContext(index);
+  const system = overviewSystemPrompt({ context });
+  if (dryRun) return `SYSTEM:\n${system}`;
+  const llm = llmOrThrow();
+  return ask({ ...llm, model: model || llm.model, system, messages: [{ role: 'user', content: 'Give me the architecture overview.' }], maxTokens: 2000 });
+}
+
+const LOOPBACK_HOSTS = ['127.0.0.1', 'localhost', '::1'];
+
+/** Standalone server: the assistant API + widget, and optionally a static folder (your built frontend). */
+export function cmdServe({ indexPath, port = 4500, host = '127.0.0.1', dev, devToken, cors, staticDir, log = console.log }) {
+  // The token `explain init` saved next to the index, unless one was given.
+  const tokenFile = join(dirname(resolve(indexPath)), 'dev-token');
+  if (!devToken) {
+    try { devToken = readFileSync(tokenFile, 'utf8').trim() || undefined; } catch (e) { if (e.code !== 'ENOENT') throw new Error(`Cannot read the developer token at ${tokenFile}: ${e.message}`); }
+  }
+  const mode = dev || (devToken ? 'token' : LOOPBACK_HOSTS.includes(host) ? 'open' : 'off');
+  if (mode === 'open' && !LOOPBACK_HOSTS.includes(host)) throw new Error('--dev open is only allowed on localhost. Use --dev-token on a shared server.');
+  const handler = createExplainHandler({ indexPath, dev: mode, devToken, cors });
+  // The index (all your source code) and the token are never served, even if they sit in the static folder.
+  const serveStatic = staticDir && createStaticHandler(staticDir, { deny: [resolve(indexPath), tokenFile] });
+  const fromStatic = staticDir && relative(resolve(staticDir), resolve(indexPath));
+  if (serveStatic && !fromStatic.startsWith('..') && !isAbsolute(fromStatic)) {
+    log(`  note: the index is inside --static ${staticDir}; it is blocked from download, but keep it outside the folder you publish.`);
+  }
+  const server = http.createServer(async (req, res) => {
+    if (await handler(req, res)) return;
+    if (!serveStatic) return res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' }).end('Not found. The assistant API is under /explain.');
+    await serveStatic(req, res);
+  });
+  return new Promise((ok, fail) => {
+    // Only failures to start are turned into a rejection; once listening, server errors are not swallowed.
+    const startFailed = (e) => fail(e.code === 'EADDRINUSE' ? new Error(`Port ${port} on ${host} is already in use. Pick another with --port.`) : e);
+    server.once('error', startFailed);
+    server.listen(port, host, () => {
+      server.off('error', startFailed);
+      const llm = llmFromEnv();
+      log(`explain-it-back on http://${host}:${server.address().port}`);
+      log(`  widget:   <explain-widget server="http://${host}:${server.address().port}/explain"></explain-widget>`);
+      log(`            <script type="module" src="http://${host}:${server.address().port}/explain/widget/explain-widget.js"></script>`);
+      log(`  index:    ${indexPath}`);
+      log(`  AI:       ${llm ? `${llm.provider} ${llm.model}${llm.baseUrl ? ` @ ${llm.baseUrl}` : ''}` : 'NOT CONFIGURED (set ANTHROPIC_API_KEY, OPENAI_API_KEY or OPENAI_BASE_URL)'}`);
+      log(`  dev mode: ${mode}${mode === 'open' ? ' (only for requests from this computer to localhost; use a dev token to share it)' : ''}`);
+      ok(server);
+    });
+  });
+}
+
+// ---------------- bug hunting ----------------
+
+const git = (root, args) => run('git', ['-C', root, ...args], { encoding: 'utf8', maxBuffer: 1e8, stdio: ['ignore', 'pipe', 'pipe'] });
+const numberedFrom = (lines, start) => lines.map((l, i) => `${String(start + i).padStart(4)}  ${l}`).join('\n');
+const TEST_OR_DEMO = /(^|\/)(tests?|__tests__|spec|e2e|demo|examples?|fixtures?)\/|[._-](test|spec)\.[a-z]+$/i;
+/** [2,3,4,9] -> "2-4,9" */
+const lineRanges = (nums) => nums.sort((a, b) => a - b)
+  .reduce((out, n) => { const last = out.at(-1); if (last && n === last[1] + 1) last[1] = n; else out.push([n, n]); return out; }, [])
+  .map(([a, b]) => (a === b ? `${a}` : `${a}-${b}`)).join(',');
+
+/** Changed lines per file: working tree vs HEAD, or vs the merge-base with `base` (whole branch). New files count fully. */
+export function changedLines(root, base) {
+  let from = 'HEAD';
+  try {
+    if (base) from = git(root, ['merge-base', base, 'HEAD']).trim();
+    else git(root, ['rev-parse', '--verify', 'HEAD']);
+  } catch {
+    throw new Error(base ? `Cannot compare with "${base}". Is it a branch or commit in this repo?` : 'This folder is not a git repo with at least one commit. Use: explain bugs <file>');
+  }
+  const diff = git(root, ['diff', '--unified=0', '--no-color', '--no-ext-diff', from]);
+  const changed = new Map();
+  let file = null;
+  for (const line of diff.split('\n')) {
+    const f = line.match(/^\+\+\+ (?:b\/)?(.*)$/);
+    if (f) { file = f[1] === '/dev/null' ? null : f[1].trim(); continue; }
+    const h = line.match(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/);
+    if (h && file) {
+      const start = Number(h[1]);
+      const count = h[2] === undefined ? 1 : Number(h[2]);
+      const set = changed.get(file) || new Set();
+      for (let i = 0; i < Math.max(count, 1); i++) set.add(start + i); // count 0 = deletion: mark where it was
+      changed.set(file, set);
+    }
+  }
+  // New files count fully, but never dependencies, build output, secrets or lockfiles (same rules as the indexer),
+  // even when the repo's .gitignore forgot them.
+  for (const f of git(root, ['ls-files', '--others', '--exclude-standard']).split('\n').filter((p) => p && !skipPath(p)).slice(0, 300)) {
+    try { changed.set(f, new Set(readFileSync(join(root, f), 'utf8').split('\n').map((_, i) => i + 1))); } catch {}
+  }
+  for (const f of [...changed.keys()]) if (skipPath(f)) changed.delete(f);
+  return { changed, diff };
+}
+
+/** Code context for a set of files: the symbols touching `lines` (or all), with current source from disk. */
+function fileContext(root, files, { budget = 26000 } = {}) {
+  const parts = [];
+  const chunks = [];
+  const sources = [];
+  const names = [];
+  const skipped = [];
+  const partial = [];
+  let used = 0;
+  // Product code first, tests and demos last, so a tight budget is spent where bugs hurt most.
+  const ordered = [...files].sort(([a], [b]) => Number(TEST_OR_DEMO.test(a)) - Number(TEST_OR_DEMO.test(b)));
+  for (const [file, lines] of ordered) {
+    const info = languageFor(file);
+    if (!info || info.doc) continue;
+    let text;
+    try { text = redact(readFileSync(join(root, file), 'utf8')); } catch { continue; }
+    const all = text.split(/\r?\n/);
+    const syms = info.lang ? extractSymbols(all, info.lang).filter((s) => s.kind !== 'class') : [];
+    const touched = lines ? syms.filter((s) => [...lines].some((l) => l >= s.line && l <= s.end)) : syms;
+    const ranges = touched.map((s) => [s.line, Math.min(s.end, s.line + 150), s.name]);
+    // Changes outside any function (top-level code, config): show a window around them.
+    if (lines) for (const l of lines) if (!ranges.some(([a, b]) => l >= a && l <= b)) ranges.push([Math.max(1, l - 6), Math.min(all.length, l + 6), null]);
+    if (!lines && !ranges.length) ranges.push([1, Math.min(all.length, 200), null]);
+    ranges.sort((a, b) => a[0] - b[0]);
+    const merged = [];
+    for (const r of ranges) { const last = merged.at(-1); if (last && r[0] <= last[1] + 1) { last[1] = Math.max(last[1], r[1]); last[2] = last[2] || r[2]; } else merged.push([...r]); }
+    const blocks = merged.map(([a, b, name]) => {
+      const code = all.slice(a - 1, b);
+      return { a, name, code, text: `<code file="${file}" lines="${a}-${b}"${name ? ` symbol="${name}"` : ''}${lines ? ` changed_lines="${lineRanges([...lines].filter((l) => l >= a && l <= b))}"` : ''}>\n${numberedFrom(code, a)}\n</code>` };
+    });
+    const size = blocks.reduce((n, b) => n + b.text.length, 0);
+    // A file goes whole into a pass, or waits for the next one. Only a file bigger than a whole pass is cut.
+    if (parts.length && used + size > budget) { skipped.push(file); continue; }
+    for (const blk of blocks) {
+      if (used + blk.text.length > budget) { partial.push(file); break; }
+      used += blk.text.length;
+      parts.push(blk.text);
+      chunks.push({ file, line: blk.a, code: blk.code.join('\n') });
+      sources.push({ file, line: blk.a, name: blk.name || undefined });
+      if (blk.name) names.push(blk.name);
+    }
+  }
+  return { parts, chunks, sources, names, skipped, partial };
+}
+
+/** Splits a unified diff into per-file sections. */
+function diffByFile(diff) {
+  const out = new Map();
+  for (const sec of diff.split(/\n(?=diff --git )/)) {
+    const f = sec.match(/^\+\+\+ (?:b\/)?(.*)$/m)?.[1]?.trim();
+    if (f && f !== '/dev/null') out.set(f, sec);
+  }
+  return out;
+}
+
+/** Builds one bug-hunting prompt for some files; returns what did not fit, for the next pass. */
+function bugPass(root, files, { index, only, diffSections, budget }) {
+  const fc = fileContext(root, files, { budget });
+  if (!fc.parts.length) return null;
+  const parts = [...fc.parts];
+  const shownFiles = new Set(fc.sources.map((s) => s.file));
+  const diff = [...shownFiles].map((f) => diffSections?.get(f)).filter(Boolean).join('\n');
+  if (diff) parts.push(`<diff>\n${diff.length > 15000 ? diff.slice(0, 15000) + '\n…[truncated]' : diff}\n</diff>`);
+  // Who calls the changed code (from the index): what else could break.
+  if (index && fc.names.length) {
+    const byId = new Map(index.symbols.map((s) => [s.id, s]));
+    const wanted = new Set(index.symbols.filter((s) => fc.names.includes(s.name)).map((s) => s.id));
+    const callers = index.calls.filter(([, b]) => wanted.has(b)).map(([a, b]) => `${byId.get(a)?.name} (${byId.get(a)?.file}:${byId.get(a)?.line}) calls ${byId.get(b)?.name}`);
+    if (callers.length) parts.push(`<callers_of_changed_code>\n${[...new Set(callers)].slice(0, 30).join('\n')}\n</callers_of_changed_code>`);
+  }
+  const sig = formatSignals(scanSignals(fc.chunks, { onlyLines: only }));
+  if (sig) parts.push(sig);
+  return { context: parts.join('\n\n'), sources: fc.sources, skipped: fc.skipped, partial: fc.partial };
+}
+
+/**
+ * @param {object} o
+ * @param {string} [o.target]   a file path or folder, or a feature/question (needs the index); omit for your current changes
+ * @param {string} [o.base]     compare the branch with this base (e.g. main) instead of uncommitted changes
+ * @param {'critical'|'high'|'medium'|'low'} [o.failOn]  exit code 1 if a finding at or above this severity is reported
+ * @param {number} [o.passes]   big change sets are checked in up to this many AI calls (default 3)
+ * @param {(o:{system:string,messages:object[]})=>Promise<string>} [o.askFn]  replace the AI call (tests)
+ */
+export async function cmdBugs({ target, base, indexPath, dryRun, failOn, passes = 3, root = '.', model, askFn, budget = 26000 }) {
+  root = resolve(root);
+  const ixPath = indexPath || join(root, DEFAULT_INDEX);
+  const index = existsSync(ixPath) ? loadIndex(ixPath) : null;
+  const jobs = []; // {question, context, sources}
+  let notChecked = [];
+  const partial = [];
+
+  if (target && !existsSync(resolve(root, target))) {
+    if (!index) throw new Error(`"${target}" is not a file, and there is no code index to search. Run "explain index" first, or pass a file path.`);
+    const r = retrieveForDev(index, { question: target, signals: true });
+    jobs.push({ question: `Find bugs in: ${target}`, context: r.context, sources: r.sources });
+  } else {
+    let files;
+    let only;
+    let diffSections;
+    let question;
+    if (target) {
+      const abs = resolve(root, target);
+      const list = statSync(abs).isDirectory()
+        ? git(root, ['ls-files', '--', target]).split('\n').filter(Boolean)
+        : [abs.slice(root.length + 1).replace(/\\/g, '/')];
+      files = new Map(list.slice(0, 200).map((f) => [f, null]));
+      question = `Find bugs in ${target}.`;
+    } else {
+      const { changed, diff } = changedLines(root, base);
+      if (!changed.size) return 'No changes to check. (Use "explain bugs <file>" for a file, or --base main for your whole branch.)';
+      files = changed;
+      only = changed;
+      diffSections = diffByFile(diff);
+      question = base
+        ? `Find bugs introduced on this branch (compared with ${base}). Focus on the changed lines, but report anything they break.`
+        : 'Find bugs in my current changes. Focus on the changed lines, but report anything they break.';
+    }
+    let remaining = files;
+    for (let i = 0; i < Math.max(1, passes) && remaining.size; i++) {
+      const pass = bugPass(root, remaining, { index, only, diffSections, budget });
+      if (!pass) break;
+      jobs.push({ question, context: pass.context, sources: pass.sources });
+      partial.push(...pass.partial);
+      remaining = new Map([...remaining].filter(([f]) => pass.skipped.includes(f)));
+    }
+    notChecked = [...remaining.keys()].filter((f) => languageFor(f) && !languageFor(f).doc);
+    if (!jobs.length) return 'Nothing to check: no source files in the selection.';
+  }
+
+  const tail = notChecked.length
+    ? `\n\nNot checked (still too much after ${jobs.length} passes; use --passes <n> or "explain bugs <file>"):\n${notChecked.map((f) => `  ${f}`).join('\n')}`
+    : '';
+  const cut = partial.length ? `\n\nOnly partly checked (file too big for one pass): ${partial.join(', ')}` : '';
+  if (dryRun) {
+    return jobs
+      .map((j, i) => `${jobs.length > 1 ? `===== pass ${i + 1} of ${jobs.length} =====\n` : ''}SYSTEM:\n${devSystemPrompt({ context: j.context, lens: 'bugs' })}\n\nUSER:\n${j.question}`)
+      .join('\n\n') + tail + cut;
+  }
+  let call = askFn;
+  if (!call) {
+    const llm = llmOrThrow();
+    call = ({ system, messages }) => ask({ ...llm, model: model || llm.model, system, messages, maxTokens: 2500 });
+  }
+  const answers = [];
+  for (const [i, j] of jobs.entries()) {
+    const text = await call({ system: devSystemPrompt({ context: j.context, lens: 'bugs' }), messages: [{ role: 'user', content: j.question }] });
+    const checked = j.sources.length ? '\n\nChecked:\n' + j.sources.slice(0, 15).map((s) => `  ${s.file}:${s.line}  ${s.name || ''}`).join('\n') : '';
+    answers.push((jobs.length > 1 ? `## Part ${i + 1} of ${jobs.length}\n\n` : '') + text + checked);
+  }
+  const all = answers.join('\n\n');
+  if (failOn) {
+    const levels = { critical: 0, high: 1, medium: 2, low: 3 };
+    const worst = Math.min(...[...all.matchAll(/\[(critical|high|medium|low)\]/gi)].map((m) => levels[m[1].toLowerCase()]), 9);
+    if (worst <= levels[failOn]) process.exitCode = 1;
+  }
+  return all + tail + cut;
+}
+
+// ---------------- one-command setup: init + doctor ----------------
+import { randomBytes } from 'node:crypto';
+import { appendFileSync } from 'node:fs';
+import { graphifyCommand } from '../src/indexer/graphify.js';
+
+export const TOKEN_FILE = '.explain/dev-token';
+
+/** Where to paste the widget, by framework. Returns {file, hint} or null. */
+export function detectFrontend(root) {
+  const has = (p) => existsSync(join(root, p));
+  let pkg = {};
+  try { pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')); } catch {}
+  const deps = { ...pkg.dependencies, ...pkg.devDependencies };
+  const first = (...c) => c.find(has);
+  if (deps.next) {
+    const f = first('app/layout.tsx', 'app/layout.jsx', 'src/app/layout.tsx', 'src/app/layout.jsx', 'pages/_document.tsx', 'pages/_document.jsx', 'pages/_app.tsx', 'pages/_app.jsx');
+    return { framework: 'Next.js', file: f, hint: 'inside <body>, using next/script: <Script type="module" src="..."/> plus the <explain-widget> tag' };
+  }
+  if (deps.nuxt) return { framework: 'Nuxt', file: first('app.vue', 'layouts/default.vue'), hint: 'in the root layout template' };
+  if (deps['@sveltejs/kit']) return { framework: 'SvelteKit', file: first('src/app.html'), hint: 'before </body>' };
+  if (deps['@angular/core']) return { framework: 'Angular', file: first('src/index.html'), hint: 'before </body>' };
+  if (deps.vite || deps.react || deps.vue || deps.svelte || deps['solid-js']) return { framework: 'Vite / SPA', file: first('index.html', 'public/index.html', 'src/index.html'), hint: 'before </body>' };
+  if (has('manage.py')) return { framework: 'Django', file: first('templates/base.html', 'templates/layout.html'), hint: 'in your base template, before </body>' };
+  if (has('Gemfile')) return { framework: 'Rails', file: first('app/views/layouts/application.html.erb'), hint: 'before </body>' };
+  if (has('composer.json')) return { framework: 'PHP / Laravel', file: first('resources/views/layouts/app.blade.php', 'resources/views/welcome.blade.php'), hint: 'before </body>' };
+  const html = first('index.html', 'public/index.html', 'static/index.html', 'templates/base.html', 'templates/index.html', 'src/main/resources/templates/index.html', 'wwwroot/index.html');
+  return html ? { framework: 'HTML', file: html, hint: 'before </body>' } : null;
+}
+
+function ensureGitignore(root, entries) {
+  const path = join(root, '.gitignore');
+  let text = '';
+  try { text = readFileSync(path, 'utf8'); } catch {}
+  const missing = entries.filter((e) => !text.split(/\r?\n/).some((l) => l.trim() === e || l.trim() === e.replace(/\/$/, '')));
+  if (missing.length) appendFileSync(path, `${text && !text.endsWith('\n') ? '\n' : ''}# explain-it-back\n${missing.join('\n')}\n`);
+  return missing;
+}
+
+export function readDevToken(root) {
+  try { return readFileSync(join(root, TOKEN_FILE), 'utf8').trim() || null; } catch { return null; }
+}
+
+/** `explain init`: everything a repo needs, in one command. */
+export function cmdInit({ dir = '.', graphify, log = console.log, port = 4500 }) {
+  const root = resolve(dir);
+  log(`Setting up explain-it-back in ${root}\n`);
+  const canGraphify = graphify !== false && !!graphifyCommand();
+  log(canGraphify ? '1. Indexing your code (with graphify for a precise tree-sitter map)…' : '1. Indexing your code…');
+  let result;
+  try {
+    result = cmdIndex({ dir: root, graphify: canGraphify ? true : 'auto', log: (m) => log('   ' + m.trim()) });
+  } catch (e) {
+    if (!canGraphify) throw e;
+    log(`   graphify failed (${e.message.split('\n')[0]}); indexing without it.`);
+    result = cmdIndex({ dir: root, graphify: false, log: (m) => log('   ' + m.trim()) });
+  }
+  if (!canGraphify) log('   Tip: `pip install graphifyy` and run `explain index --graphify` for a more precise code map.');
+
+  let token = process.env.EXPLAIN_DEV_TOKEN || readDevToken(root);
+  if (!token) {
+    token = randomBytes(18).toString('base64url');
+    mkdirSync(join(root, '.explain'), { recursive: true });
+    writeFileSync(join(root, TOKEN_FILE), token + '\n');
+  }
+  const added = ensureGitignore(root, ['.explain/', ...(existsSync(join(root, 'graphify-out')) ? ['graphify-out/'] : [])]);
+  log(`\n2. Developer token: ${token}`);
+  log(`   Saved in ${TOKEN_FILE}${added.length ? ` (added ${added.join(', ')} to .gitignore)` : ''}. Share it only with your team; they enter it in the widget (⚙).`);
+
+  const llm = llmFromEnv();
+  log('\n3. AI provider:');
+  if (llm) log(`   ✓ ${llm.provider} ${llm.model}${llm.baseUrl ? ` @ ${llm.baseUrl}` : ''}`);
+  else {
+    log('   ✗ none yet. Set ONE of these where the server runs:');
+    log('     ANTHROPIC_API_KEY=...      (Claude)');
+    log('     OPENAI_API_KEY=...         (OpenAI)');
+    log('     OPENAI_BASE_URL=http://localhost:11434/v1   (Ollama or any local model: code never leaves your machine)');
+  }
+
+  const fe = detectFrontend(root);
+  log('\n4. Add the widget to your app' + (fe ? ` (${fe.framework}: ${fe.file || 'your main HTML page'}, ${fe.hint}):` : ' (your main HTML page, before </body>):'));
+  log(`   <script type="module" src="http://localhost:${port}/explain/widget/explain-widget.js"></script>`);
+  log(`   <explain-widget server="http://localhost:${port}/explain"></explain-widget>`);
+
+  log('\n5. Start the assistant:');
+  log(`   npx explain-it-back serve --cors http://localhost:3000     (use your app's URL)`);
+  log('\nAlso try:  explain ask "how does login work?"   ·   explain bugs   ·   explain overview   ·   explain doctor');
+  return { token, outPath: result.outPath, frontend: fe };
+}
+
+/** `explain doctor`: checks the setup and says exactly how to fix each problem. */
+export async function cmdDoctor({ dir = '.', indexPath, ping = false, log = console.log }) {
+  const root = resolve(dir);
+  const ixPath = resolve(indexPath || join(root, DEFAULT_INDEX));
+  let problems = 0;
+  const ok = (m) => log(`✓ ${m}`);
+  const bad = (m, fix) => { problems++; log(`✗ ${m}${fix ? `\n    fix: ${fix}` : ''}`); };
+  const warn = (m, fix) => log(`! ${m}${fix ? `\n    tip: ${fix}` : ''}`);
+
+  const major = Number(process.versions.node.split('.')[0]);
+  if (major >= 20) ok(`Node ${process.versions.node}`); else bad(`Node ${process.versions.node} is too old`, 'install Node 20 or newer');
+
+  let index = null;
+  try { index = JSON.parse(readFileSync(ixPath, 'utf8')); } catch {}
+  if (!index) bad(`No code index at ${ixPath}`, 'run: explain init   (or explain index)');
+  else {
+    const langs = Object.entries(index.stats.languages).map(([k, v]) => `${k} ${v}`).join(', ');
+    ok(`Code index: ${index.stats.files} files (${langs}), ${index.stats.symbols} functions/classes, ${index.routes.length} routes`);
+    const days = (Date.now() - Date.parse(index.createdAt)) / 864e5;
+    let behind = null;
+    if (index.gitHead) { try { behind = Number(git(root, ['rev-list', '--count', `${index.gitHead}..HEAD`]).trim()); } catch {} }
+    if (behind) warn(`Index is ${behind} commit${behind === 1 ? '' : 's'} behind HEAD`, 'run: explain index   (or add it to a git hook / CI)');
+    else if (days > 14) warn(`Index is ${Math.round(days)} days old`, 'run: explain index');
+    if (!index.includeSource) warn('Index has no source code (--no-source): only user mode will work');
+    if (index.graph) ok(`graphify graph merged: ${index.graph.stats.added} extra symbols, ${index.graph.stats.calls} extra calls, ${index.graph.communities.length} modules`);
+  }
+  const g = graphifyCommand();
+  if (g) ok('graphify installed' + (index && !index.graph ? ' (not used yet: run explain index --graphify)' : ''));
+  else warn('graphify not installed (optional)', 'pip install graphifyy   for a more precise tree-sitter code map');
+
+  const llm = llmFromEnv();
+  if (!llm) bad('No AI provider configured', 'set ANTHROPIC_API_KEY, OPENAI_API_KEY, or OPENAI_BASE_URL (e.g. Ollama http://localhost:11434/v1)');
+  else {
+    ok(`AI provider: ${llm.provider} ${llm.model}${llm.baseUrl ? ` @ ${llm.baseUrl}` : ''}`);
+    if (ping) {
+      try {
+        const r = await ask({ ...llm, system: 'Reply with the single word OK.', messages: [{ role: 'user', content: 'ping' }], maxTokens: 5 });
+        ok(`AI answered: ${String(r).trim().slice(0, 20)}`);
+      } catch (e) { bad(`AI call failed: ${e.message}`, 'check the key, the model name (EXPLAIN_MODEL) and network access'); }
+    }
+  }
+
+  if (process.env.EXPLAIN_DEV_TOKEN || readDevToken(root)) ok('Developer token configured');
+  else warn('No developer token: Dev mode is only available on localhost', 'run: explain init   (creates .explain/dev-token)');
+
+  let gi = '';
+  try { gi = readFileSync(join(root, '.gitignore'), 'utf8'); } catch {}
+  if (!/^\.explain\/?\s*$/m.test(gi)) warn('.explain/ is not in .gitignore (the index contains source code and the dev token)', 'add ".explain/" to .gitignore');
+
+  log(problems ? `\n${problems} problem${problems === 1 ? '' : 's'} to fix.` : '\nAll good.');
+  if (problems) process.exitCode = 1;
+  return problems;
+}

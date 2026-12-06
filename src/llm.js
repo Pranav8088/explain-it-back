@@ -27,6 +27,7 @@ async function readError(res) {
  * @param {string} o.system
  * @param {{role:'user'|'assistant',content:string}[]} o.messages
  * @param {string} [o.proxyUrl]  If set, POST {system,messages} here instead (key stays on your server). Must reply {text}.
+ * @param {string} [o.baseUrl]   For provider 'openai': any OpenAI-compatible API (Ollama, LM Studio, vLLM, OpenRouter, Groq...).
  * @param {boolean} [o.browser]  Adds the header Anthropic needs for direct browser calls.
  * @param {typeof fetch} [o.fetchImpl]
  * @returns {Promise<string>}
@@ -38,6 +39,7 @@ export async function ask({
   system,
   messages,
   proxyUrl,
+  baseUrl,
   browser = false,
   fetchImpl,
   maxTokens = 1024,
@@ -54,7 +56,7 @@ export async function ask({
     return (await res.json()).text ?? '';
   }
 
-  if (!apiKey) throw new Error('No API key set.');
+  if (!apiKey && !(provider === 'openai' && baseUrl)) throw new Error('No API key set.');
   model = model || defaultModel(provider);
 
   if (provider === 'anthropic') {
@@ -75,9 +77,11 @@ export async function ask({
   }
 
   if (provider === 'openai') {
-    const res = await f('https://api.openai.com/v1/chat/completions', {
+    const headers = { 'content-type': 'application/json' };
+    if (apiKey) headers.authorization = `Bearer ${apiKey}`; // local servers (e.g. Ollama) need no key
+    const res = await f(`${(baseUrl || 'https://api.openai.com/v1').replace(/\/+$/, '')}/chat/completions`, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` },
+      headers,
       body: JSON.stringify({
         model,
         max_tokens: maxTokens,

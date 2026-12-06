@@ -1,0 +1,312 @@
+// The explain-it-back server: holds the AI key, searches the code index, answers the widget.
+// Use it standalone (`explain serve`) or mount the handler in your own Node server:
+//
+//   import { createExplainHandler } from 'explain-it-back/server';
+//   const explain = createExplainHandler({ indexPath: '.explain/index.json', devToken: process.env.EXPLAIN_DEV_TOKEN });
+//   http.createServer(async (req, res) => { if (await explain(req, res)) return; /* your app */ });
+import { readFile } from 'node:fs/promises';
+import { readFileSync, statSync } from 'node:fs';
+import { timingSafeEqual, createHash } from 'node:crypto';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { ask, defaultModel } from '../src/llm.js';
+import { retrieveForDev, retrieveForUser, overviewContext } from '../src/retrieve.js';
+import { LENSES, devSystemPrompt, overviewSystemPrompt, userSystemPrompt } from '../src/prompts.js';
+import { QUIZ_RULES } from '../src/quiz.js';
+
+const PKG = fileURLToPath(new URL('../', import.meta.url));
+// Only these files are served to browsers: the widget and the browser-safe modules it imports.
+const STATIC = {
+  'widget/explain-widget.js': 'widget/explain-widget.js',
+  'src/llm.js': 'src/llm.js',
+  'src/nav.js': 'src/nav.js',
+  'src/context.js': 'src/context.js',
+  'src/quiz.js': 'src/quiz.js',
+  'src/markdown.js': 'src/markdown.js',
+};
+const MAX_BODY = 200_000;
+const MAX_TRACKED_CLIENTS = 10_000;
+const ROUTE_METHODS = { config: ['GET', 'HEAD'], ask: ['POST'], overview: ['POST'] };
+
+const httpError = (status, message) => Object.assign(new Error(message), { status });
+const own = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
+
+// ---------- developer "open" mode: only for requests that are provably local ----------
+// DNS rebinding lets a web page reach 127.0.0.1 under its own host name, so the socket address alone proves
+// nothing. Every part of the request must say "this machine", and nothing is resolved through DNS.
+const PROXY_HEADERS = ['forwarded', 'x-forwarded-for', 'x-forwarded-host', 'x-real-ip'];
+const isLoopbackName = (h) => h === 'localhost' || h === '[::1]' || /^127(\.\d{1,3}){3}$/.test(h);
+const isLoopbackAddress = (a) => typeof a === 'string' && (a === '::1' || /^(::ffff:)?127(\.\d{1,3}){3}$/i.test(a));
+/** The host of a Host header ("name:port", "[v6]:port"), lower-cased, or null when malformed. */
+function hostOf(header) {
+  const m = /^(\[[0-9a-f:.]+\]|[^:[\]/\s]+)(?::\d{1,5})?$/i.exec(String(header ?? '').trim());
+  return m ? m[1].toLowerCase() : null;
+}
+export function isLocalRequest(req) {
+  if (!isLoopbackAddress(req.socket?.remoteAddress)) return false;
+  if (PROXY_HEADERS.some((h) => h in req.headers)) return false; // a proxy on this machine forwards remote users
+  if (!isLoopbackName(hostOf(req.headers.host))) return false;
+  if (req.headers.origin !== undefined) {
+    let u;
+    try { u = new URL(req.headers.origin); } catch { return false; } // includes the opaque origin "null"
+    if (!/^https?:$/.test(u.protocol) || !isLoopbackName(u.hostname.toLowerCase())) return false;
+  }
+  return true;
+}
+
+/**
+ * Sliding one-minute window per client. A client that is still active is never forgotten, so flooding the table
+ * with new clients cannot reset anyone's count. If the table is full of active clients, new ones are refused
+ * (fail closed) until entries expire.
+ */
+function createLimiter(maxClients, limit) {
+  const keep = Math.max(1, limit) + 1; // enough to tell "over the limit"; bounds memory to maxClients * keep
+  const hits = new Map(); // key -> timestamps; Map order = least recently active first
+  const recent = (key, now) => (hits.get(key) || []).filter((t) => now - t < 60_000);
+  const roomFor = (key, now) => {
+    if (hits.has(key) || hits.size < maxClients) return true;
+    for (const [k, list] of hits) { // oldest activity first: drop the expired ones
+      if (now - list.at(-1) < 60_000) break;
+      hits.delete(k);
+    }
+    return hits.size < maxClients;
+  };
+  return {
+    /** Requests in the last minute (Infinity when an unknown client cannot be tracked). */
+    count(key) {
+      const now = Date.now();
+      return roomFor(key, now) ? recent(key, now).length : Infinity;
+    },
+    /** Records a request and returns the count including it. */
+    hit(key) {
+      const now = Date.now();
+      if (!roomFor(key, now)) return Infinity;
+      const list = recent(key, now);
+      list.push(now);
+      while (list.length > keep) list.shift();
+      hits.delete(key);
+      hits.set(key, list);
+      return list.length;
+    },
+  };
+}
+
+/** LLM settings from the environment, so keys never have to be in code. */
+export function llmFromEnv(env = process.env) {
+  const provider = env.EXPLAIN_PROVIDER || (env.ANTHROPIC_API_KEY ? 'anthropic' : env.OPENAI_API_KEY || env.OPENAI_BASE_URL || env.EXPLAIN_BASE_URL ? 'openai' : null);
+  if (!provider) return null;
+  return {
+    provider,
+    apiKey: provider === 'openai' ? env.OPENAI_API_KEY : env.ANTHROPIC_API_KEY,
+    baseUrl: env.EXPLAIN_BASE_URL || env.OPENAI_BASE_URL,
+    model: env.EXPLAIN_MODEL || defaultModel(provider),
+  };
+}
+
+const sameSecret = (a, b) => {
+  const h = (s) => createHash('sha256').update(String(s)).digest();
+  return timingSafeEqual(h(a), h(b));
+};
+
+function send(res, status, data, headers = {}) {
+  if (res.headersSent || res.destroyed || res.writableEnded) return; // the client went away: nothing to answer
+  res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', ...headers });
+  res.end(JSON.stringify(data));
+}
+
+async function readBody(req) {
+  // JSON only: browsers cannot send it cross-site without a CORS preflight, so other sites cannot drive the API.
+  const type = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+  if (type !== 'application/json') throw httpError(415, 'Send the request as JSON (content-type: application/json).');
+  let size = 0;
+  const chunks = [];
+  try {
+    for await (const c of req) {
+      size += c.length;
+      if (size > MAX_BODY) throw httpError(413, 'Request too large.');
+      chunks.push(c);
+    }
+  } catch (e) {
+    throw e.status ? e : httpError(400, 'The request body was not received completely.');
+  }
+  let body;
+  try { body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'); } catch { throw httpError(400, 'Body must be JSON.'); }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw httpError(400, 'Body must be a JSON object.');
+  return body;
+}
+
+function cleanMessages(messages) {
+  if (!Array.isArray(messages) || !messages.length) throw httpError(400, 'messages must be a non-empty array.');
+  const out = messages.slice(-24).map((m) => ({ role: m?.role === 'assistant' ? 'assistant' : 'user', content: String(m?.content ?? '').slice(0, 8000) }));
+  while (out.length && out[0].role !== 'user') out.shift();
+  if (!out.length || out.at(-1).role !== 'user') throw httpError(400, 'The last message must be from the user.');
+  return out;
+}
+
+function str(v, n) { return typeof v === 'string' ? v.slice(0, n) : undefined; }
+function cleanElement(e) {
+  if (!e || typeof e !== 'object') return undefined;
+  return { near: Array.isArray(e.near) ? e.near.slice(0, 6).map((x) => String(x).slice(0, 80)) : undefined, tag: str(e.tag, 20), text: str(e.text, 200), id: str(e.id, 100), testId: str(e.testId, 100), ariaLabel: str(e.ariaLabel, 200), name: str(e.name, 100), placeholder: str(e.placeholder, 100), href: str(e.href, 300) };
+}
+function cleanPage(p) {
+  if (!p || typeof p !== 'object') return undefined;
+  const list = (a, n) => (Array.isArray(a) ? a.slice(0, n).map((x) => String(x).slice(0, 120)) : []);
+  return { url: str(p.url, 500), title: str(p.title, 200), headings: list(p.headings, 25), controls: list(p.controls, 40), text: str(p.text, 6000), selected: p.selected && { tag: str(p.selected.tag, 20), text: str(p.selected.text, 1500) } };
+}
+
+/**
+ * @param {object} o
+ * @param {object} [o.index]        a loaded index, or
+ * @param {string} [o.indexPath]    path to .explain/index.json (reloaded automatically when it changes)
+ * @param {'token'|'open'|'off'} [o.dev]  developer mode: needs a token (default if devToken is set), open to anyone (local use only), or off
+ * @param {string} [o.devToken]     secret developers enter in the widget to unlock developer mode
+ * @param {string} [o.basePath]     URL prefix, default /explain
+ * @param {string} [o.cors]         allowed browser origin when the widget runs on another domain
+ * @param {object} [o.llm]          {provider, apiKey, model, baseUrl}; defaults to llmFromEnv()
+ * @param {(o:{system:string,messages:object[]})=>Promise<string>} [o.askFn]  replace the LLM call (tests, custom gateways)
+ * @param {number} [o.perMinute]    requests per minute per client (default 30; 0 = no limit)
+ * @param {number} [o.authFailuresPerMinute]  wrong developer tokens allowed per client per minute (default 10)
+ * @param {boolean} [o.trustProxy]  behind ONE reverse proxy: identify clients by the last X-Forwarded-For entry
+ *                                  (the address the proxy saw) instead of the socket address
+ * @param {(msg:string, err:Error)=>void} [o.onError]  logs unexpected server errors (default console.error)
+ * @returns {(req, res) => Promise<boolean>} resolves true if it handled the request; never rejects
+ */
+export function createExplainHandler(o = {}) {
+  const base = (o.basePath || '/explain').replace(/\/+$/, '');
+  const dev = o.dev || (o.devToken ? 'token' : 'off');
+  const llm = 'llm' in o ? o.llm : llmFromEnv(); // pass llm: null to run with no AI
+  const askFn = o.askFn || (llm && (({ system, messages, maxTokens }) => ask({ ...llm, system, messages, maxTokens })));
+  const perMinute = o.perMinute ?? 30;
+  const authLimit = o.authFailuresPerMinute ?? 10;
+  const maxClients = o.maxTrackedClients ?? MAX_TRACKED_CLIENTS;
+  const requests = createLimiter(maxClients, perMinute);
+  const authFailures = createLimiter(maxClients, authLimit);
+  const logError = o.onError || ((msg, err) => console.error(msg, err));
+
+  let index = o.index || null;
+  let mtime = 0;
+  const getIndex = () => {
+    if (o.indexPath) {
+      try {
+        const m = statSync(o.indexPath).mtimeMs;
+        if (m !== mtime) { index = JSON.parse(readFileSync(o.indexPath, 'utf8')); mtime = m; }
+      } catch (e) {
+        // A half-written or broken index keeps the last good one; with none loaded yet, say what is wrong.
+        if (!index) throw httpError(503, e.code === 'ENOENT' ? `No code index at ${o.indexPath}. Run: explain index` : `The code index at ${o.indexPath} could not be read (${e.message}). Run: explain index`);
+      }
+    }
+    return index;
+  };
+
+  const corsHeaders = o.cors ? { 'access-control-allow-origin': o.cors, 'access-control-allow-headers': 'content-type, x-explain-dev-token', 'access-control-allow-methods': 'GET, POST, OPTIONS', vary: 'origin' } : {};
+  const clientKey = (req) => {
+    if (o.trustProxy) {
+      const last = String(req.headers['x-forwarded-for'] || '').split(',').map((s) => s.trim()).filter(Boolean).at(-1);
+      if (last) return last;
+    }
+    return req.socket?.remoteAddress || 'unknown';
+  };
+  /** Is this request allowed into developer mode? Wrong tokens are counted, so tokens cannot be guessed. */
+  const checkDev = (req, key) => {
+    if (dev === 'open') return isLocalRequest(req);
+    const token = req.headers['x-explain-dev-token'];
+    if (dev !== 'token' || !o.devToken || typeof token !== 'string' || !token) return false;
+    if (authFailures.count(key) >= authLimit) throw httpError(429, 'Too many wrong developer tokens. Wait a minute and try again.');
+    if (sameSecret(token, o.devToken)) return true;
+    authFailures.hit(key);
+    return false;
+  };
+  const devRefusal = () => (dev === 'off'
+    ? 'Developer mode is turned off on this server.'
+    : dev === 'open'
+      ? 'Developer mode on this server only answers requests from this computer, addressed to localhost (no proxies, no other sites).'
+      : 'Developer mode needs a valid developer token (⚙ settings).');
+  const callModel = async (args) => {
+    try {
+      return await askFn(args);
+    } catch (e) {
+      throw Object.assign(httpError(502, `The AI request failed: ${e.message}`), { cause: e });
+    }
+  };
+
+  return async function handle(req, res) {
+    let pathname;
+    try {
+      pathname = new URL(req.url, 'http://x').pathname;
+    } catch {
+      // Not parseable. Answer only if it is clearly under our prefix; anything else is the host app's to handle.
+      const raw = String(req.url || '');
+      if (raw !== base && !raw.startsWith(base + '/') && !raw.startsWith(base + '?')) return false;
+      send(res, 400, { error: 'Malformed request URL.' }, corsHeaders);
+      return true;
+    }
+    if (pathname !== base && !pathname.startsWith(base + '/')) return false;
+    const route = pathname.slice(base.length + 1);
+    try {
+      const key = clientKey(req);
+      const allowed = own(STATIC, route) ? ['GET', 'HEAD'] : own(ROUTE_METHODS, route) ? ROUTE_METHODS[route] : null;
+      if (!allowed) { send(res, 404, { error: 'Not found.' }, corsHeaders); return true; }
+      if (req.method === 'OPTIONS') { res.writeHead(204, { ...corsHeaders, allow: [...allowed, 'OPTIONS'].join(', ') }).end(); return true; }
+      if (!allowed.includes(req.method)) { send(res, 405, { error: `Use ${allowed.join(' or ')} for this address.` }, { ...corsHeaders, allow: [...allowed, 'OPTIONS'].join(', ') }); return true; }
+
+      if (own(STATIC, route)) {
+        const body = await readFile(join(PKG, STATIC[route]));
+        res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-cache', 'x-content-type-options': 'nosniff', ...corsHeaders });
+        res.end(req.method === 'HEAD' ? undefined : body);
+        return true;
+      }
+      if (route === 'config') {
+        let name = null;
+        try { name = getIndex()?.name ?? null; } catch { /* no index yet: the widget still works in user mode */ }
+        send(res, 200, { name, ai: !!askFn, modes: { user: true, dev }, devUnlocked: checkDev(req, key), lenses: Object.fromEntries(Object.entries(LENSES).map(([k, v]) => [k, v.label])) }, corsHeaders);
+        return true;
+      }
+      if (perMinute && requests.hit(key) > perMinute) { send(res, 429, { error: 'Too many questions in a minute. Wait a moment and try again.' }, corsHeaders); return true; }
+      if (!askFn) { send(res, 503, { error: 'The assistant has no AI provider configured on the server (set ANTHROPIC_API_KEY, OPENAI_API_KEY or OPENAI_BASE_URL).' }, corsHeaders); return true; }
+
+      const body = await readBody(req);
+      const mode = route === 'overview' ? 'dev' : body.mode === 'dev' ? 'dev' : 'user';
+      if (mode === 'dev' && !checkDev(req, key)) { send(res, 403, { error: devRefusal() }, corsHeaders); return true; }
+      const ix = getIndex();
+      const page = cleanPage(body.page);
+
+      if (route === 'overview') {
+        if (!ix) throw httpError(503, 'No code index. Run: explain index');
+        const { context, sources } = overviewContext(ix);
+        const text = await callModel({ system: overviewSystemPrompt({ context }), messages: [{ role: 'user', content: 'Give me the architecture overview.' }], maxTokens: 2000 });
+        send(res, 200, { text, sources }, corsHeaders);
+        return true;
+      }
+
+      const messages = cleanMessages(body.messages);
+      const element = cleanElement(body.element);
+      const lens = typeof body.lens === 'string' && own(LENSES, body.lens) ? body.lens : 'explain';
+      // Retrieval follows what the conversation is about, not just the last reply (e.g. a quiz answer).
+      const question = str(body.focus, 1000) || messages.filter((m) => m.role === 'user').at(-1).content;
+
+      let system;
+      let sources = [];
+      if (mode === 'dev') {
+        if (!ix) throw httpError(503, 'No code index. Run: explain index');
+        if (!ix.includeSource) throw httpError(400, 'This index was built with --no-source, so it can only answer user-mode questions.');
+        const r = retrieveForDev(ix, { question, element, pageUrl: page?.url, signals: lens === 'bugs' });
+        system = devSystemPrompt({ context: r.context, page, lens });
+        sources = r.sources;
+      } else {
+        const r = ix ? retrieveForUser(ix, { question, element }) : { context: '' };
+        system = userSystemPrompt({ context: r.context, page }) + (body.lens === 'quiz' ? `\n\n${QUIZ_RULES}` : '');
+      }
+      const text = await callModel({ system, messages, maxTokens: mode === 'dev' ? 1800 : 800 });
+      send(res, 200, { text, sources, mode, lens: mode === 'dev' ? lens : undefined }, corsHeaders);
+      return true;
+    } catch (e) {
+      // Expected failures carry a status and a message meant for the user. Anything else is a bug in this server:
+      // log it, and do not blame the AI provider or leak internals.
+      if (!e.status) {
+        try { logError('explain-it-back: unexpected error while handling a request', e); } catch { /* a broken logger must not take the request down */ }
+      }
+      send(res, e.status || 500, { error: e.status ? e.message : 'Internal error in the explain-it-back server. The details are in its log.' }, corsHeaders);
+      return true;
+    }
+  };
+}

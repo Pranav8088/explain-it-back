@@ -1,74 +1,210 @@
 # explain-it-back
 
-An AI helper that helps people **understand** what they are looking at: a chatbot widget for any web page, and a CLI for code and terminal output. Bring your own API key; nothing is sent anywhere else.
+**An open-source assistant that explains how your app actually works, right on the screen.**
 
-Made for freshers and non-experts who get AI-generated code or an unfamiliar app and can't tell how it works.
+AI now writes much of the code we ship. It works, but often nobody on the team can say *how* it works, *why* it was built that way, or what breaks if it changes. Freshers can't catch up, and senior developers spend their days answering "where is this handled?".
 
-## 1. Page widget
+explain-it-back is a chat bubble, like the support widgets companies already use, but it reads your codebase. Click any button on screen and it shows the real path: **button → event handler → API call → backend route → service → database**. It explains **what** the code does, **how** each step works, **why** it is built that way (from comments, commits and design docs, never invented), the **design and engineering decisions**, and **how to make it better**. Then it can quiz you (**"explain it back"**) so the understanding sticks.
+
+Works with **any language**: JavaScript/TypeScript, Python, Go, Java, Kotlin, C#, Ruby, PHP, Rust, C/C++, Swift, Dart, Elixir and more, in any mix.
+
+## Two modes
+
+| | **User mode** (everyone) | **Developer mode** (your team) |
+|---|---|---|
+| For | customers, new users, support | freshers, new hires, reviewers, seniors in unfamiliar code |
+| Answers from | your help docs + the visible page | the code behind the screen, git history, design docs |
+| Shows code? | **never** (not even when asked) | yes, with `file:line` sources |
+| Access | open | a team **dev token**, or open on localhost |
+
+Developer mode has one-click **lenses**: **Explain** · **What** · **How** · **Why** · **Design** · **Improve** · **Find bugs** · **Trace flow** · **Quiz me** · **Architecture**.
+
+## Try it in 1 minute
+
+```bash
+git clone <this repo> && cd explain-it-back
+export ANTHROPIC_API_KEY=...        # or OPENAI_API_KEY, or OPENAI_BASE_URL for a local model
+npm run demo                        # http://localhost:4173
+```
+
+Open the chat bubble, switch to **Dev**, click 🎯, then click **Subscribe**. You'll see the click traced through `public/app.js` → `POST /api/subscribe` → `server/routes.js` → `services/billing.js` → `db/store.js`, plus *why* it can't double-charge, taken from the decision record in `docs/adr/`.
+
+## Install: one command
+
+In your project (any language; Node 20+ is the only requirement):
+
+```bash
+npm install --save-dev explain-it-back && npx explain-it-back init
+```
+
+`init` does everything:
+- indexes your code (with graphify if it's installed)
+- creates a developer token and adds `.explain/` to `.gitignore`
+- checks your AI setup
+- detects your framework and prints the exact two lines to paste, and which file to paste them into
+
+When something is off, `npx explain doctor` tells you what's wrong and how to fix it: a stale index, a missing key, a bad model name (`--ping` tests the AI for real).
+
+Zero runtime dependencies, about 65 kB.
+
+## Add it to your app (what `init` sets up)
+
+**1. Index your repo** (any language; takes seconds):
+
+```bash
+npx explain-it-back index            # writes .explain/index.json  (--graphify for a tree-sitter map)
+```
+
+It records:
+- functions and classes with their doc comments, the call graph and imports
+- HTTP routes (Express, Fastify, NestJS, Next.js, Flask, FastAPI, Django, Spring, ASP.NET, Go net/http/gin/echo/chi, Rails, Laravel, axum/actix, Phoenix…)
+- frontend → backend calls (fetch, axios, generated OpenAPI clients…)
+- which UI text, ids and event handlers live in which file
+- docs, architecture decision records, and recent git history per file
+
+Secret files (`.env`, keys) are skipped and inline secrets are redacted. Re-run it in CI or a git hook to keep it fresh; the server reloads it automatically.
+
+**2. Run the assistant server** (it holds the AI key, so the key never reaches the browser; it uses the dev token `init` saved):
+
+```bash
+npx explain-it-back serve --port 4500 --cors https://your-app.com
+```
+
+Or mount it inside your own Node server:
+
+```js
+import { createExplainHandler } from 'explain-it-back/server';
+const explain = createExplainHandler({ indexPath: '.explain/index.json', devToken: process.env.EXPLAIN_DEV_TOKEN });
+http.createServer(async (req, res) => { if (await explain(req, res)) return; /* your app */ });
+```
+
+Backend not in Node? Run `serve` next to it and proxy `/explain/*` to it (nginx, Caddy, your API gateway), or point the widget at it with `--cors`.
+
+**3. Add the widget to your pages:**
 
 ```html
-<script type="module" src="widget/explain-widget.js"></script>
-<explain-widget></explain-widget>
+<script type="module" src="/explain/widget/explain-widget.js"></script>
+<explain-widget server="/explain"></explain-widget>
 ```
 
-A chat icon appears bottom-right. It does these things:
+Developers click ⚙ and enter the team's dev token to unlock Dev mode. Everyone else only sees User mode.
 
-| Feature | Needs a key? |
+## From the terminal
+
+```bash
+explain ask "how does checkout work?"          # whole-repo question, answer cites file:line
+explain ask "why is billing idempotent?" --lens why
+explain overview                               # architecture, key decisions, where to start reading, risks
+explain src/app.ts                             # explain one file and the files it imports
+explain src/app.ts --quiz                      # "explain it back": you answer, the AI grades
+npm test 2>&1 | explain --stdin                # explain a failing command
+```
+
+Add `--dry-run` to any of them to see exactly what would be sent to the AI. (After `npm install`, `npx explain …` works in the project; install globally with `npm i -g explain-it-back` to type just `explain`.)
+
+## Bug hunting
+
+The work nobody likes: checking changes for bugs before they ship.
+
+```bash
+explain bugs                        # your current changes (uncommitted + new files), before you commit
+explain bugs --base main            # your whole branch, before you open a PR
+explain bugs src/payments/          # a file or folder
+explain bugs "password reset flow"  # a feature, found through the index
+explain bugs --base main --fail-on high   # in CI: exit 1 on high/critical findings
+```
+
+How it works:
+1. **Fast pattern checks** (no AI, free, instant) flag risky lines: SQL built from strings, raw `innerHTML`, empty `catch`, disabled TLS checks, `Math.random()` used for tokens, secrets in logs, Python mutable defaults, money as floats…
+2. The AI gets the **changed functions in full**, the diff, **who calls them** (from the index), and those flags as leads. It must confirm or dismiss each one; style nitpicks are not allowed.
+3. Each finding comes with **severity, `file:line`, a concrete failure scenario, a fix, and a confidence level**.
+4. Large change sets are split across several AI calls automatically (`--passes`). Anything still left over is listed, never silently skipped.
+
+It's also in the widget: in Dev mode, pick an element and click **Find bugs** to check the whole code path behind it.
+
+## graphify: a more precise code map (optional, recommended)
+
+[graphify](https://github.com/Graphify-Labs/graphify) parses code with tree-sitter into a knowledge graph. It runs locally, with no LLM, and every edge is tagged **EXTRACTED** (read from the source) or **INFERRED**. explain-it-back merges it into its own index:
+
+```bash
+pip install graphifyy
+npx explain-it-back index --graphify     # or just `init`: it uses graphify automatically when installed
+```
+
+An existing `.graphify/graph.json` or `graphify-out/graph.json` in the repo is picked up automatically. What it adds:
+- **functions and call links** the built-in patterns miss (on a real FastAPI + React app: +95 functions, +29% call links)
+- **rationale comments**, attached to their code and shown to the AI as *recorded* reasons in the **Why** lens
+- **module communities** for the architecture overview
+- **other relations**, with their EXTRACTED/INFERRED tag passed to the AI so it never presents a guess as a fact
+
+## AI providers
+
+Set one of these where the server or CLI runs:
+
+| Variable | Use |
 |---|---|
-| Navigate by words: "go to pricing", "click subscribe", "scroll to faq", "back" | No |
-| Ask about the page ("what does this page do?") | Yes |
-| 🎯 Pick any element and have it explained | Yes |
-| 🎤 Talk instead of typing (browser speech-to-text; hidden where unsupported) | No (the question still needs a key) |
-| Read answers aloud (browser speech synthesis, toggle in ⚙) | No |
+| `ANTHROPIC_API_KEY` | Claude (default model `claude-sonnet-5-5`) |
+| `OPENAI_API_KEY` | OpenAI |
+| `OPENAI_BASE_URL` | any OpenAI-compatible server: **Ollama** (`http://localhost:11434/v1`), LM Studio, vLLM, OpenRouter, Groq… Keeps code on your machines. |
+| `EXPLAIN_MODEL` / `EXPLAIN_PROVIDER` | pick the model / force a provider |
 
-Click ⚙, choose a provider (Anthropic or OpenAI), paste your key. It is saved in this browser's `localStorage` and sent only to that provider.
+No server at all? The widget still works on any page with each user's own key (⚙) or `proxy-url="https://your-server/ask"`. It then explains only the visible page, not the code.
 
-**Shipping it in a real product?** Don't ask users for keys. Set `proxy-url="https://your-server/ask"`; the widget then POSTs `{system, messages}` to your server and expects `{text}` back, so the key stays on your server.
+## How it works
 
-Try the demo: `npm run demo`, then open <http://localhost:4173/demo/>.
-
-## 2. CLI (terminal / IDE terminal)
-
-```bash
-export ANTHROPIC_API_KEY=...        # or OPENAI_API_KEY
-node cli/explain.js src/app.ts                      # explain a file + the files it imports
-node cli/explain.js src/app.ts -q "why async here?"
-npm test 2>&1 | node cli/explain.js --stdin         # explain a failing command
-node cli/explain.js src/app.ts --dry-run            # see exactly what would be sent
+```
+repo ──explain index──▶ .explain/index.json  (symbols, call graph, routes, UI→code map, docs, git history)
+                                 │
+click "Subscribe" ─▶ widget ─▶ /explain/ask ─▶ find the element in code (id, test id, label, text, nearby heading)
+                                             ─▶ follow handler → API call → route → services → data
+                                             ─▶ add the "why": comments, commits, decision records
+                                             ─▶ AI explains with a lens, cites file:line ─▶ widget
 ```
 
-`npm link` once and the command is just `explain`.
+The index finds *where* things are and how they connect; the model reads the actual code. Answers must cite `file:line` and keep **recorded** reasons (a comment, commit or doc says so) separate from **inferred** ones (the model's reading of the code).
 
-The prompt asks for: what it does, how it works step by step (with line numbers), which lines are risky, and which concepts to learn first.
+## Make AI-written code explainable at the source
 
-### Giving the AI better context (code-graph tools)
+Copy-paste files so coding agents leave a short **why note** with every change:
 
-The built-in graph follows relative imports in JS/TS and Python. For anything richer, plug in an external tool with `--context-cmd`; its output is added to the prompt, and `{file}` becomes the file path:
+- [`templates/AGENTS.md`](templates/AGENTS.md): paste into your `AGENTS.md` / `CLAUDE.md` / `.cursorrules`.
+- [`templates/pull_request_template.md`](templates/pull_request_template.md): copy to `.github/pull_request_template.md`.
 
-```bash
-node cli/explain.js src/app.ts --context-cmd "your-code-graph-tool {file}"
-```
+Decision records (`docs/adr/0001-*.md`) and good commit messages are the best fuel for the **Why** lens.
 
-Any tool that prints text works. I haven't wired up a specific one yet; if you have a tool in mind (graphify, ponytail, ...), open an issue with its command line and I'll add a tested recipe.
+## Safety
+
+- **User mode never sends code to the AI**, only help docs and the visible page. Developer mode requires the dev token (compared in constant time) unless the server is in `--dev open` mode, which is only allowed on localhost.
+- The index contains source code (secrets redacted). Serve it only from your own server; `.explain/` is git-ignored by default. `explain index --no-source` builds a code-free index for user-mode-only deployments.
+- Answers are rendered as text through a tiny safe Markdown renderer: model output can never inject HTML.
+- Page content and repo content are passed to the model as data, with instructions not to follow anything inside them.
+- The server limits request size, message count and rate (30/min per IP by default), and serves only the widget's own browser files.
+- Code you ask about is sent to the AI provider you configure. Use `OPENAI_BASE_URL` with a local model if it must not leave your network.
 
 ## Tests
 
 ```bash
-npm test          # unit: navigation parsing, LLM requests, import graph, CLI
-npm run test:e2e  # Playwright: real Chromium against the demo (navigation, picker, voice, key handling)
+npm test            # unit: indexer (12+ languages), graphify merge, retrieval, bug hunting, server, init/doctor, CLI, quiz
+npm run test:e2e    # Playwright: real Chromium against both demos (first time: npx playwright install chromium)
 ```
-
-## Safety notes
-
-- Page text and code are sent to your chosen AI provider. Don't use it on pages with secrets.
-- Page content is treated as untrusted data in the prompt, and replies are rendered as plain text, never HTML.
-- A key stored in `localStorage` can be read by any script on the same site. That's fine for personal use and a reason to use `proxy-url` in production.
 
 ## Roadmap
 
-- [ ] Recipes for specific code-graph tools
-- [ ] "Explain it back" mode: the assistant quizzes you on the code instead of just explaining it
-- [ ] AGENTS.md snippet and PR template so coding agents leave a short "why note" with every change
-- [ ] VS Code extension on top of the CLI
+- [x] Page widget: navigation, voice, element picker, read-aloud
+- [x] "Explain it back" quiz mode (CLI and widget)
+- [x] Code index for any language; UI → handler → API → route → service tracing
+- [x] Two modes: user help / developer code explanations, with dev token
+- [x] Lenses: what, how, why, design, improve, trace flow; architecture overview
+- [x] Local models via any OpenAI-compatible endpoint
+- [x] AGENTS.md snippet and PR template for "why notes"
+- [x] One-command setup (`init`) and health check (`doctor`)
+- [x] Bug hunting: changes, branches, files, features; CI gate
+- [x] graphify (tree-sitter) knowledge graph integration
+- [ ] Let the model pull more code on demand (search/read tools) for very large repos
+- [ ] Open `file:line` sources directly in VS Code / JetBrains
+- [ ] VS Code extension
+- [ ] Python/Go/Java server adapters (today: run `explain serve` alongside)
+
+Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md). Adding a language is usually one entry in `src/indexer/languages.js`.
 
 MIT licensed.

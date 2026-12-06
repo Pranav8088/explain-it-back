@@ -1,0 +1,110 @@
+// The whole product in real Chromium: demo shop + server + index + widget. The AI is a fake that records prompts.
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { startDemo } from '../../demo/shop/run.mjs';
+
+const { chromium } = createRequire(import.meta.url)('playwright');
+const calls = [];
+const REPLY = '**What it does**\n1. Calls `handleSubscribe`\n2. Saves it\n<img src=x onerror="window.__xss=1">';
+const askFn = async ({ system, messages }) => { calls.push({ system, messages }); return REPLY; };
+const { server, url } = await startDemo({ port: 0, askFn, devToken: 'team-secret' });
+const browser = await chromium.launch();
+
+const W = (page) => ({ log: () => page.locator('#log .msg').allInnerTexts() });
+/** Waits until `n` AI answers (the fake REPLY) are shown in the chat. */
+const answers = (page, n) => page.waitForFunction((n) => [...document.querySelector('explain-widget').shadowRoot.querySelectorAll('.msg.bot')].filter((m) => m.textContent.includes('What it does')).length >= n, n);
+/** Waits until the fake AI has been called `n` times in total. */
+async function untilCalls(n, ms = 5000) {
+  for (const end = Date.now() + ms; calls.length < n; await new Promise((r) => setTimeout(r, 25))) if (Date.now() > end) throw new Error(`expected ${n} AI calls, got ${calls.length}`);
+}
+
+try {
+  const ctx = await browser.newContext();
+  const page = await ctx.newPage();
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  await page.goto(url);
+  await page.locator('#fab').click();
+
+  // 1. User mode: help from docs, no code in the prompt, answer rendered as safe markdown.
+  await page.locator('#input').fill('how do I subscribe?');
+  await page.locator('#input').press('Enter');
+  await answers(page, 1);
+  assert.equal(calls.length, 1);
+  assert.match(calls[0].system, /Help for users/);
+  assert.doesNotMatch(calls[0].system, /<code |createSubscription/);
+  assert.equal(await page.locator('#log .msg.bot strong').last().innerText(), 'What it does');
+  assert.equal(await page.locator('#log .msg.bot ol li').count() >= 2, true, 'numbered list rendered');
+  assert.equal(await page.locator('#log img').count(), 0, 'HTML in answers is shown as text');
+  assert.equal(await page.evaluate(() => window.__xss), undefined);
+  assert.equal(await page.locator('#lenses').isVisible(), false, 'no dev tools in user mode');
+
+  // 2. Dev mode is locked until the developer enters the team token.
+  assert.equal(await page.locator('#modes').isVisible(), true);
+  await page.locator('#mode-dev').click();
+  assert.match((await W(page).log()).at(-1), /developer token/);
+  assert.equal(await page.locator('#settings').isVisible(), true);
+  assert.equal(await page.locator('#key').isVisible(), false, 'no API key field when a server holds the key');
+  await page.locator('#devtoken').fill('team-secret');
+  await page.locator('#save').click();
+  await page.waitForFunction(() => document.querySelector('explain-widget').shadowRoot.getElementById('modes').hidden === false);
+  await page.locator('#mode-dev').click();
+  assert.equal(await page.locator('#mode-dev').getAttribute('aria-pressed'), 'true');
+  assert.equal(await page.locator('#lenses').isVisible(), true);
+
+  // 3. Pick the Subscribe button: the model gets the whole chain from button to database + the decision record.
+  const before = calls.length;
+  await page.locator('#pick').click();
+  await page.locator('#sub').click();
+  await answers(page, 2);
+  assert.equal(calls.length, before + 1);
+  const dev = calls.at(-1).system;
+  for (const s of ['handleSubscribe', 'subscribeRoute', 'createSubscription', 'insertSubscription', 'charging some people twice']) assert.ok(dev.includes(s), `dev prompt is missing ${s}`);
+  assert.match(dev, /Make it better/);
+  assert.equal(await page.locator('#status').innerText(), '', 'picking did not click the real button');
+  assert.match(await page.locator('#target').innerText(), /Subscribe/);
+  const sources = await page.locator('#log .msg.bot .sources').last().innerText();
+  assert.match(sources, /server\/services\/billing\.js:9\s+createSubscription/);
+
+  // 4. Lenses reuse the picked element.
+  await page.locator('#lenses button[data-lens="why"]').click();
+  await answers(page, 3);
+  assert.match(calls.at(-1).system, /Recorded reasons/);
+  assert.match(calls.at(-1).system, /createSubscription/);
+  assert.match(calls.at(-1).messages.at(-1).content, /Why is this <button> "Subscribe" built this way\?/);
+
+  const beforeOverview = calls.length;
+  await page.locator('#lenses button[data-lens="overview"]').click();
+  await untilCalls(beforeOverview + 1);
+  assert.match(calls.at(-1).system, /architecture overview/);
+  assert.match(calls.at(-1).system, /POST \/api\/subscribe/);
+
+  // 4b. Find bugs on the picked element.
+  const beforeBugs = calls.length;
+  await page.locator('#lenses button[data-lens="bugs"]').click();
+  await untilCalls(beforeBugs + 1);
+  assert.match(calls.at(-1).system, /Hunt for REAL bugs/);
+  assert.match(calls.at(-1).messages.at(-1).content, /Find bugs in this <button> "Subscribe"/);
+
+  // 5. Dev mode and history survive navigation.
+  await page.goto(url + 'about.html');
+  await page.waitForSelector('#log .msg');
+  assert.equal(await page.locator('#mode-dev').getAttribute('aria-pressed'), 'true');
+  assert.ok((await W(page).log()).some((m) => m.includes('Sources:')), 'sources restored');
+
+  // 6. A wrong token is refused by the server, and the error is shown.
+  await page.evaluate(() => { const s = JSON.parse(localStorage.getItem('explain-it-back:settings')); s.devToken = 'nope'; localStorage.setItem('explain-it-back:settings', JSON.stringify(s)); });
+  await page.reload();
+  await page.waitForSelector('#log .msg');
+  assert.ok((await W(page).log()).some((m) => m.includes('Sources:')), 'history survives a second page load too');
+  await page.locator('#input').fill('how does the cart work?');
+  await page.locator('#input').press('Enter');
+  await page.waitForFunction(() => document.querySelector('explain-widget').shadowRoot.querySelector('.msg.err'));
+  assert.match((await W(page).log()).at(-1), /developer token|Developer mode/);
+
+  assert.deepEqual(errors, []);
+  console.log('e2e dev mode: all 6 scenarios passed');
+} finally {
+  await browser.close();
+  server.close();
+}
