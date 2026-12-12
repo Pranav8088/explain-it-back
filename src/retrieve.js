@@ -2,6 +2,7 @@
 // screen element -> code that renders it -> event handler -> API call -> server route -> services -> data.
 import { formatSignals, scanSignals } from './signals.js';
 import { escapeAttr, escapeTags } from './escape.js';
+import { isConfirmed } from './indexer/build.js';
 
 const STOP = new Set('a an the is are was were be to of in on for and or not it this that these those what how why when where which who does do did can could should would will i you we my me our your with from by as at about into over explain tell show work works working there here its get set use used make made click clicks clicking clicked button buttons press pressed tap happens happen happening page screen element step steps end flow trace'.split(' '));
 
@@ -31,9 +32,11 @@ function prepare(index) {
   const fileByPath = new Map(index.files.map((f) => [f.path, f]));
   const callees = new Map();
   const callers = new Map();
-  for (const [a, b] of index.calls) {
+  const edgeVia = new Map(); // "a>b" -> how the call link was established (see PROVENANCE in indexer/build.js)
+  for (const [a, b, via] of index.calls) {
     (callees.get(a) || callees.set(a, []).get(a)).push(b);
     (callers.get(b) || callers.set(b, []).get(b)).push(a);
+    edgeVia.set(`${a}>${b}`, via);
   }
   const callsBySymbol = new Map();
   for (const c of index.clientCalls) if (c.from) (callsBySymbol.get(c.from) || callsBySymbol.set(c.from, []).get(c.from)).push(c);
@@ -46,7 +49,7 @@ function prepare(index) {
   const df = new Map();
   for (const d of docs) for (const t of new Set(d.tokens)) df.set(t, (df.get(t) || 0) + 1);
   const avgLen = docs.reduce((n, d) => n + d.tokens.length, 0) / (docs.length || 1);
-  const prepared = { symById, symsByFile, symsByName, fileByPath, callees, callers, callsBySymbol, docs, df, avgLen };
+  const prepared = { symById, symsByFile, symsByName, fileByPath, callees, callers, edgeVia, callsBySymbol, docs, df, avgLen };
   cache.set(index, prepared);
   return prepared;
 }
@@ -152,29 +155,57 @@ export function locateElement(index, element = {}) {
   return { matches: matches.slice(0, 12), handlers: [...handlers.values()], components: [...components.values()], rejectedFiles };
 }
 
-/** Follows the code from seed symbols: calls, and client API calls across to the server route handler. */
+/** Plain words for an unconfirmed link, as shown to the model. */
+export const unconfirmedLabel = (via) => (via === 'unique-name' ? 'name match only' : via === 'graphify-inferred' ? 'inferred by graphify' : 'guess');
+
+/** How a frontend call reaches the server, in words, including how sure the index is. */
+function describeRoute(index, c) {
+  const r = c.route != null ? index.routes[c.route] : null;
+  if (!r) return { text: 'no server route in this repo matches it (an external API, or a route this indexer cannot read) [unresolved]', r: null, sure: false };
+  const how = c.match === 'suffix' ? 'only the end of the path matches (a router mounted under a prefix?)'
+    : c.methodMatch === false ? 'the path matches but the HTTP method differs'
+      : c.methodMatch === 'unknown' ? 'the path matches; the call\'s HTTP method could not be read' : 'path and method match';
+  const sure = c.match !== 'suffix' && c.methodMatch !== false; // undefined (an older index) counts as before
+  const handler = !r.handler ? '; its handler was not found' : isConfirmed(r.handlerVia) ? '' : `; its handler is a ${unconfirmedLabel(r.handlerVia)}`;
+  return { text: `${sure ? 'handled by' : 'possibly handled by'} ${r.method} ${r.path} (${r.file}:${r.line}) [${how}${handler}]`, r, sure: sure && (!r.handler || isConfirmed(r.handlerVia)) };
+}
+
+/**
+ * Follows the code from seed symbols: calls, and client API calls across to the server route handler.
+ * Confirmed links and name-only matches are followed (the latter are labelled); outright guesses are not followed,
+ * only reported in `unconfirmed`, so a guess can never pull unrelated code into an explanation as if it were the flow.
+ * @returns {{symbols:object[], hops:object[], reachedBy: Map<string,string>, unconfirmed:{from:string,to:string,via:string}[]}}
+ */
 export function traceFlow(index, seedIds, { maxDepth = 4, maxSymbols = 14 } = {}) {
   const P = prepare(index);
   const order = [];
   const hops = [];
   const seen = new Set();
-  let frontier = seedIds.filter((id) => P.symById.has(id));
+  const reachedBy = new Map(); // symbol id -> via of an unconfirmed link it was reached through
+  const unconfirmed = [];
+  let frontier = seedIds.filter((id) => P.symById.has(id)).map((id) => [id, null]);
   for (let depth = 0; depth <= maxDepth && frontier.length && order.length < maxSymbols; depth++) {
     const next = [];
-    for (const id of frontier) {
+    for (const [id, via] of frontier) {
       if (seen.has(id) || order.length >= maxSymbols) continue;
       seen.add(id);
       order.push(P.symById.get(id));
+      if (via) reachedBy.set(id, via);
       for (const c of P.callsBySymbol.get(id) || []) {
-        const r = c.route != null ? index.routes[c.route] : null;
-        hops.push({ from: id, call: `${c.method || 'HTTP'} ${c.path}`, at: `${c.file}:${c.line}`, route: r ? `${r.method} ${r.path} (${r.file}:${r.line})` : 'no matching server route found in this repo' });
-        if (r?.handler) next.push(r.handler);
+        const d = describeRoute(index, c);
+        hops.push({ from: id, call: `${c.method || 'HTTP'} ${c.path}`, at: `${c.file}:${c.line}`, route: d.text, sure: d.sure });
+        if (d.r?.handler) next.push([d.r.handler, d.sure ? null : 'guess']);
       }
-      for (const to of P.callees.get(id) || []) next.push(to);
+      for (const to of P.callees.get(id) || []) {
+        const v = P.edgeVia.get(`${id}>${to}`);
+        if (isConfirmed(v)) next.push([to, null]);
+        else if (v === 'unique-name') next.push([to, v]);
+        else unconfirmed.push({ from: id, to, via: v });
+      }
     }
     frontier = next;
   }
-  return { symbols: order, hops };
+  return { symbols: order, hops, reachedBy, unconfirmed };
 }
 
 const numbered = (body, start) => body.split('\n').map((l, i) => `${String(start + i).padStart(4)}  ${l}`).join('\n');
@@ -244,16 +275,24 @@ export function retrieveForDev(index, { question = '', element, pageUrl, budget 
 
   const primary = traceFlow(index, [...new Set(seeds)]);
   const secondary = traceFlow(index, searchSeeds.filter((id) => !primary.symbols.some((s) => s.id === id)), { maxSymbols: seeds.length ? 3 : 14, maxDepth: seeds.length ? 1 : 4 });
-  const flow = { symbols: [...primary.symbols], hops: [...primary.hops] };
+  const flow = { symbols: [...primary.symbols], hops: [...primary.hops], reachedBy: new Map([...secondary.reachedBy, ...primary.reachedBy]), unconfirmed: [...primary.unconfirmed, ...secondary.unconfirmed] };
   for (const s of secondary.symbols) if (!flow.symbols.some((x) => x.id === s.id)) flow.symbols.push(s);
   for (const h of secondary.hops) if (!flow.hops.some((x) => x.from === h.from && x.call === h.call)) flow.hops.push(h);
-  if (flow.hops.length) parts.push('<frontend_to_backend_calls>\n' + escapeTags(flow.hops.map((h) => `${P.symById.get(h.from)?.name} calls ${h.call} at ${h.at} -> handled by ${h.route}`).join('\n')) + '\n</frontend_to_backend_calls>');
+  if (flow.hops.length) parts.push('<frontend_to_backend_calls>\n' + escapeTags(flow.hops.map((h) => `${P.symById.get(h.from)?.name} calls ${h.call} at ${h.at} -> ${h.route}`).join('\n')) + '\n</frontend_to_backend_calls>');
 
   let used = parts.join('').length;
   const files = new Set();
+  const shown = []; // line ranges actually placed in the context: what citations are checked against
+  for (const m of element ? locateElement(index, element).matches.slice(0, 12) : []) shown.push({ file: m.file, start: m.line, end: m.line, kind: 'element' });
   for (const s of flow.symbols) {
-    const calls = (P.callees.get(s.id) || []).map((id) => P.symById.get(id)?.name).filter(Boolean);
-    const head = `<code file="${escapeAttr(s.file)}" lines="${s.line}-${s.end}" symbol="${escapeAttr(`${s.parent ? s.parent + '.' : ''}${s.name}`)}" kind="${escapeAttr(s.kind)}"${calls.length ? ` calls="${escapeAttr(calls.join(', '))}"` : ''}>`;
+    // Split call links by how sure the index is: `calls` were resolved from the source; the rest were not.
+    const links = (P.callees.get(s.id) || []).map((id) => ({ name: P.symById.get(id)?.name, via: P.edgeVia.get(`${s.id}>${id}`) })).filter((x) => x.name);
+    const calls = links.filter((x) => isConfirmed(x.via)).map((x) => x.name);
+    const weak = links.filter((x) => !isConfirmed(x.via)).map((x) => `${x.name} (${unconfirmedLabel(x.via)})`);
+    const reached = flow.reachedBy.get(s.id);
+    const head = `<code file="${escapeAttr(s.file)}" lines="${s.line}-${s.end}" symbol="${escapeAttr(`${s.parent ? s.parent + '.' : ''}${s.name}`)}" kind="${escapeAttr(s.kind)}"`
+      + `${calls.length ? ` calls="${escapeAttr(calls.join(', '))}"` : ''}${weak.length ? ` unconfirmed_calls="${escapeAttr(weak.join(', '))}"` : ''}`
+      + `${reached ? ` link="unconfirmed: reached through a ${escapeAttr(unconfirmedLabel(reached))}, may be unrelated"` : ''}>`;
     // A class is shown as an outline: its methods appear as their own blocks when they matter.
     const members = s.kind === 'class' ? (P.symsByFile.get(s.file) || []).filter((m) => m.parent === s.name && m.line > s.line && m.end <= s.end) : [];
     const body = members.length
@@ -266,7 +305,15 @@ export function retrieveForDev(index, { question = '', element, pageUrl, budget 
     used += block.length;
     parts.push(block);
     sources.push({ file: s.file, line: s.line, name: s.name });
+    shown.push({ file: s.file, start: s.line, end: s.end, kind: 'code' });
     files.add(s.file);
+  }
+  // Guesses are never followed: say they exist, so the model can mention them as open questions, not as the flow.
+  const guesses = flow.unconfirmed.filter((u) => P.symById.has(u.to) && files.has(P.symById.get(u.from)?.file)).slice(0, 15);
+  if (guesses.length) {
+    parts.push('<unresolved_calls note="calls the index could not resolve reliably; not followed, not shown, not facts">\n'
+      + escapeTags(guesses.map((u) => { const a = P.symById.get(u.from); const b = P.symById.get(u.to); return `${a.name} (${a.file}:${a.line}) may call ${b.name} (${b.file}:${b.line}) [${unconfirmedLabel(u.via)}]`; }).join('\n'))
+      + '\n</unresolved_calls>');
   }
 
   const commits = [...files].flatMap((f) => (P.fileByPath.get(f)?.commits || []).slice(0, 4).map((c) => `${f}: ${c.date} ${c.hash} ${c.subject}`));
@@ -295,8 +342,9 @@ export function retrieveForDev(index, { question = '', element, pageUrl, budget 
     used += block.length;
     parts.push(block);
     sources.push({ file: d.file, line: d.line, name: d.heading });
+    shown.push({ file: d.file, start: d.line, end: d.line + d.text.split('\n').length - 1, kind: 'doc' });
   }
-  return { context: parts.join('\n\n'), sources: dedupe(sources), found: flow.symbols.length > 0 };
+  return { context: parts.join('\n\n'), sources: dedupe(sources), found: flow.symbols.length > 0, shown };
 }
 
 /** Code examples in help docs are developer material: user mode never shows code. */

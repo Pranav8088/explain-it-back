@@ -9,7 +9,7 @@ export const PROMPT_TAGS = [
   'answer', 'callers_of_changed_code', 'code', 'code_context', 'diff', 'doc', 'extra_context', 'folder_dependencies',
   'folders', 'frontend_to_backend_calls', 'git_history', 'graph_relations', 'help_doc', 'import_graph', 'imported_file',
   'main_file', 'modules', 'most_connected_code', 'page', 'page_context', 'readme', 'recorded_rationale', 'repo',
-  'routes', 'screen', 'screen_element_found_in_code', 'static_signals', 'terminal_output',
+  'routes', 'screen', 'screen_element_found_in_code', 'static_signals', 'terminal_output', 'unresolved_calls',
   // used by the knowledge engine's evidence formatter (src/knowledge/format.js)
   'evidence_package', 'flow', 'coverage', 'gaps', 'prior_verified_answer', 'evidence',
 ];
