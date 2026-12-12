@@ -26,7 +26,9 @@ export function formatEvidence(pkg, { style = 'full' } = {}) {
     for (const m of pkg.located.matches.slice(0, style === 'compact' ? 2 : 6)) out.push(escapeTags(`${m.file}:${m.line}  ${m.how} "${m.text}"`));
     out.push('</screen_element_found_in_code>');
   }
-  const flow = pkg.flow.filter((f) => f.type !== 'CONTAINS');
+  // Execution order: by the position of the item the hop starts from (E1 is the entry point).
+  const pos = (ref) => (ref ? Number(ref.slice(1)) : 1e6);
+  const flow = pkg.flow.filter((f) => f.type !== 'CONTAINS').sort((x, y) => pos(x.from) - pos(y.from) || pos(x.to) - pos(y.to));
   if (flow.length) {
     out.push('<flow>');
     for (const f of flow.slice(0, style === 'compact' ? 20 : 40)) {
