@@ -166,8 +166,27 @@ export async function runQuiz({ askFn, firstMessage, total, input = process.stdi
   return messages;
 }
 
+/** A whole number from an option, or a clear error (never NaN passed on as "0 files"). */
+function intOption(values, name, { min, max }) {
+  const raw = values[name];
+  const n = Number(raw);
+  if (!/^\d+$/.test(String(raw).trim()) || n < min || (max !== undefined && n > max)) {
+    throw new Error(`--${name} must be a whole number${max !== undefined ? ` from ${min} to ${max}` : ` of at least ${min}`} (got "${raw}").`);
+  }
+  return n;
+}
+
+/**
+ * `--graph` means two documented things: `explain index --graph <graph.json>` and `explain <file> --graph`
+ * (print the import graph). With no value after it, it becomes `--graph=` so the second form parses.
+ */
+export function normalizeGraphFlag(argv) {
+  return argv.map((a, i) => (a === '--graph' && (i === argv.length - 1 || argv[i + 1].startsWith('-')) ? '--graph=' : a));
+}
+
 async function main() {
   const { values, positionals } = parseArgs({
+    args: normalizeGraphFlag(process.argv.slice(2)),
     allowPositionals: true,
     options: {
       question: { type: 'string', short: 'q' },
@@ -176,7 +195,6 @@ async function main() {
       stdin: { type: 'boolean' },
       depth: { type: 'string', default: '1' },
       'context-cmd': { type: 'string' },
-      graph: { type: 'boolean' },
       'dry-run': { type: 'boolean' },
       provider: { type: 'string' },
       model: { type: 'string' },
@@ -207,18 +225,21 @@ async function main() {
       'help-docs': { type: 'string' },
     },
   });
+  // `explain --graph src/app.ts`: the "value" is the file to explain, not a graph.json.
+  if (!positionals.length && values.graph && !values.stdin) { positionals.push(values.graph); values.graph = ''; }
   if (values.help || (!values.stdin && !positionals.length)) return console.log(HELP);
   if (values.model) process.env.EXPLAIN_MODEL = values.model;
   if (values.provider) process.env.EXPLAIN_PROVIDER = values.provider;
 
   const [cmd, arg] = positionals;
+  const graphFile = values.graph || undefined; // `explain index --graph <path>`; '' means "print the import graph"
   const graphify = values['no-graphify'] ? false : values.graphify ? true : 'auto';
   const helpDocs = values['help-docs'] ? values['help-docs'].split(',').map((s) => s.trim()).filter(Boolean) : undefined;
   if (cmd === 'index' && !values.stdin) {
-    const { outPath } = cmdIndex({ dir: arg || '.', out: values.out, noSource: values['no-source'], maxFiles: Number(values['max-files']), graphify, graph: values.graph, helpDocs });
+    const { outPath } = cmdIndex({ dir: arg || '.', out: values.out, noSource: values['no-source'], maxFiles: intOption(values, 'max-files', { min: 1 }), graphify, graph: graphFile, helpDocs });
     // The knowledge graph holds code too, so a --no-source index gets none.
     if (values['no-knowledge'] || values['no-source']) return;
-    const kopts = { dir: arg || '.', indexPath: outPath, graph: graphify === false ? false : typeof values.graph === 'string' ? values.graph : null };
+    const kopts = { dir: arg || '.', indexPath: outPath, graph: graphify === false ? false : graphFile ?? null };
     if (values.watch) { cmdKnowledgeWatch(kopts); return; }
     await cmdKnowledgeBuild({ ...kopts, full: !!values.full });
     return;
@@ -226,7 +247,7 @@ async function main() {
   if (cmd === 'knowledge') return console.log(cmdKnowledge({ sub: arg || 'status', arg: positionals[2], indexPath: values.index, answerId: values.answer ? Number(values.answer) : undefined }));
   if (cmd === 'serve') {
     if (values.dev && !['open', 'token', 'off'].includes(values.dev)) throw new Error('--dev must be open, token or off.');
-    const server = await cmdServe({ indexPath: values.index, port: Number(values.port), host: values.host, dev: values.dev, devToken: values['dev-token'] || process.env.EXPLAIN_DEV_TOKEN, cors: values.cors, staticDir: values.static });
+    const server = await cmdServe({ indexPath: values.index, port: intOption(values, 'port', { min: 0, max: 65535 }), host: values.host, dev: values.dev, devToken: values['dev-token'] || process.env.EXPLAIN_DEV_TOKEN, cors: values.cors, staticDir: values.static });
     // Ctrl+C / a process manager: stop taking new requests, let the ones in flight finish, then exit.
     const stop = () => {
       console.log('explain-it-back: shutting down…');
@@ -240,20 +261,18 @@ async function main() {
   }
   if (cmd === 'ask') return console.log(await cmdAsk({ question: positionals.slice(1).join(' ') || values.question, indexPath: values.index, lens: values.lens, dryRun: values['dry-run'], knowledge: !values['no-knowledge'], fresh: !!values.fresh }));
   if (cmd === 'init') {
-    cmdInit({ dir: arg || '.', graphify: values['no-graphify'] ? false : undefined, port: Number(values.port) });
+    cmdInit({ dir: arg || '.', graphify: values['no-graphify'] ? false : undefined, port: intOption(values, 'port', { min: 0, max: 65535 }) });
     if (!values['no-knowledge']) await cmdKnowledgeBuild({ dir: arg || '.', log: (m) => console.log('   ' + m.trim()) });
     return;
   }
   if (cmd === 'doctor') return void (await cmdDoctor({ dir: arg || '.', indexPath: values.index === DEFAULT_INDEX ? undefined : values.index, ping: values.ping }));
   if (cmd === 'bugs') {
     if (values['fail-on'] && !['critical', 'high', 'medium', 'low'].includes(values['fail-on'])) throw new Error('--fail-on must be critical, high, medium or low.');
-    return console.log(await cmdBugs({ target: positionals.slice(1).join(' ') || undefined, base: values.base, indexPath: values.index, dryRun: values['dry-run'], failOn: values['fail-on'], passes: Number(values.passes) }));
+    return console.log(await cmdBugs({ target: positionals.slice(1).join(' ') || undefined, base: values.base, indexPath: values.index, dryRun: values['dry-run'], failOn: values['fail-on'], passes: intOption(values, 'passes', { min: 1, max: 20 }) }));
   }
   if (cmd === 'overview') return console.log(await cmdOverview({ indexPath: values.index, dryRun: values['dry-run'] }));
-  const depth = Number(values.depth);
-  if (!Number.isInteger(depth) || depth < 0) throw new Error('--depth must be a whole number, 0 or more.');
-  const total = Number(values.questions);
-  if (!Number.isInteger(total) || total < 1 || total > 20) throw new Error('--questions must be a whole number from 1 to 20.');
+  const depth = intOption(values, 'depth', { min: 0, max: 10 });
+  const total = intOption(values, 'questions', { min: 1, max: 20 });
   if (values.quiz && values.stdin) throw new Error('--quiz needs a file: stdin is used for your answers.');
 
   let prompt;
@@ -263,7 +282,7 @@ async function main() {
     const file = positionals[0];
     const graph = buildGraph(file, { depth });
     if (!graph.files.length) throw new Error(`Cannot read ${file}`);
-    if (values.graph) {
+    if (values.graph !== undefined) {
       console.log(graph.files.map((f) => show(f.path)).join('\n'));
       graph.edges.forEach(([a, b]) => console.log(`${show(a)} -> ${show(b)}`));
       return;

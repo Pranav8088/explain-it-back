@@ -1,9 +1,9 @@
 // Repo-level CLI commands: index, serve, ask, overview.
 import http from 'node:http';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { createStaticHandler } from '../server/static-files.js';
-import { INDEX_VERSION, buildIndex, isConfirmed, skipPath } from '../src/indexer/build.js';
+import { INDEX_VERSION, buildIndex, isConfirmed, listFiles, skipPath, staleFiles } from '../src/indexer/build.js';
 import { findGraph, mergeGraphFile, runGraphify } from '../src/indexer/graphify.js';
 import { retrieveForDev, overviewContext, unconfirmedLabel } from '../src/retrieve.js';
 import { LENSES, devSystemPrompt, overviewSystemPrompt } from '../src/prompts.js';
@@ -32,16 +32,29 @@ export function cmdIndex({ dir = '.', out, noSource = false, maxFiles = 5000, gr
   const index = buildIndex(root, { includeSource: !noSource, maxFiles, log, helpDocs });
   let graphPath = graph ? resolve(graph) : null;
   if (!graphPath && graphify === true) graphPath = runGraphify(root, { log });
-  else if (!graphPath && graphify !== false) graphPath = findGraph(root);
+  // A graph found lying in the repo is optional: if it is broken, say so and index without it.
+  // One you asked for (--graph <path>, --graphify) must work, so its errors stay errors.
+  const optionalGraph = !graphPath && graphify !== false;
+  if (optionalGraph) graphPath = findGraph(root);
   let merged = '';
   if (graphPath) {
-    mergeGraphFile(index, graphPath, root);
-    index.stats.symbols = index.symbols.length;
-    const g = index.graph.stats;
-    merged = (`  merged graphify graph (${g.nodes} nodes, ${g.edges} edges): ${g.matched} symbols confirmed, ${g.added} added, ${g.calls} new call links, ${g.rationale} rationale notes, ${index.graph.communities.length} modules`);
+    try {
+      mergeGraphFile(index, graphPath, root);
+      index.stats.symbols = index.symbols.length;
+      const g = index.graph.stats;
+      merged = (`  merged graphify graph (${g.nodes} nodes, ${g.edges} edges): ${g.matched} symbols confirmed, ${g.added} added, ${g.calls} new call links, ${g.rationale} rationale notes, ${index.graph.communities.length} modules`);
+    } catch (e) {
+      if (!optionalGraph) throw new Error(`Cannot use the graphify graph ${graphPath}: ${e.message}`);
+      delete index.graph;
+      merged = `  ignored the graphify graph at ${relative(root, graphPath)}: it could not be read (${e.message.split('\n')[0]}). Rebuild it with: explain index --graphify`;
+    }
   }
   mkdirSync(dirname(outPath), { recursive: true });
-  writeFileSync(outPath, JSON.stringify(index));
+  // Write a temporary file, then rename it over the index: a crash or Ctrl+C never leaves a half-written index
+  // (the server reloads the file whenever it changes).
+  const tmp = `${outPath}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify(index));
+  renameSync(tmp, outPath);
   const langs = Object.entries(index.stats.languages).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k} ${v}`).join(', ');
   log(`Indexed ${index.stats.files} files (${langs}) in ${((Date.now() - t) / 1000).toFixed(1)}s`);
   log(`  ${index.stats.symbols} functions/classes, ${index.calls.length} call links, ${index.routes.length} routes, ${index.clientCalls.length} frontend->API calls, ${index.docs.length} doc sections`);
@@ -49,11 +62,19 @@ export function cmdIndex({ dir = '.', out, noSource = false, maxFiles = 5000, gr
     ? `  user mode may quote ${index.stats.helpDocs} help doc${index.stats.helpDocs === 1 ? '' : 's'} (${index.helpDocs.join(', ')}); all other docs are developer-only`
     : `  user mode has no help docs: none match ${index.helpDocs.join(', ')} (add docs/help/, or list them in explain.config.json "helpDocs")`);
   if (merged) log(merged);
+  if (index.stats.skipped) log(`  not indexed: ${index.stats.skipped} file${index.stats.skipped === 1 ? '' : 's'} (${summarizeSkipped(index.skipped)}); the assistant cannot see ${index.stats.skipped === 1 ? 'it' : 'them'}`);
   log(`  wrote ${outPath}${noSource ? ' (no source code: user mode only)' : ''}`);
   let ignored = false;
   try { ignored = /^\.explain\/?\s*$/m.test(readFileSync(join(root, '.gitignore'), 'utf8')); } catch {}
   if (!noSource) log(`  It contains source code (secrets are redacted). Serve it only from your own server${ignored ? '.' : ', and add .explain/ to .gitignore so it is not committed.'}`);
   return { index, outPath };
+}
+
+/** "3 larger than 400 kB, 1 binary" */
+function summarizeSkipped(skipped = []) {
+  const by = new Map();
+  for (const s of skipped) { const k = s.reason.replace(/ \(.*\)$/, ''); by.set(k, (by.get(k) || 0) + 1); }
+  return [...by].map(([k, n]) => `${n} ${k}`).join(', ');
 }
 
 export function loadIndex(path = DEFAULT_INDEX) {
@@ -165,7 +186,31 @@ export function cmdServe({ indexPath, port = 4500, host = '127.0.0.1', dev, devT
 
 // ---------------- bug hunting ----------------
 
-const git = (root, args) => run('git', ['-C', root, ...args], { encoding: 'utf8', maxBuffer: 1e8, stdio: ['ignore', 'pipe', 'pipe'] });
+// core.quotepath=off: non-ASCII file names come through as they are ("café.js", not "caf\303\251.js").
+const git = (root, args) => run('git', ['-c', 'core.quotepath=off', '-C', root, ...args], { encoding: 'utf8', maxBuffer: 1e8, stdio: ['ignore', 'pipe', 'pipe'] });
+
+/** A path as git prints it in a diff header: C-quoted ("a\tb", "\303\251") when it has special characters. */
+export function unquoteGitPath(s) {
+  if (!s.startsWith('"') || !s.endsWith('"')) return s;
+  const bytes = [];
+  const body = s.slice(1, -1);
+  const ESC = { n: 10, t: 9, r: 13, '"': 34, '\\': 92, a: 7, b: 8, f: 12, v: 11 };
+  for (let i = 0; i < body.length; i++) {
+    const c = body[i];
+    if (c !== '\\') { bytes.push(...Buffer.from(c, 'utf8')); continue; }
+    const n = body[i + 1];
+    if (/[0-7]/.test(n)) { bytes.push(parseInt(body.slice(i + 1, i + 4), 8)); i += 3; } else { bytes.push(ESC[n] ?? n.charCodeAt(0)); i += 1; }
+  }
+  return Buffer.from(bytes).toString('utf8');
+}
+/** The new-side path of a "+++ b/path" diff line, or null for /dev/null. */
+const diffPath = (line) => {
+  const m = line.match(/^\+\+\+ (.*?)\t?$/);
+  if (!m) return undefined;
+  if (m[1] === '/dev/null') return null;
+  return unquoteGitPath(m[1]).replace(/^b\//, '');
+};
+const DIFF_ARGS = ['diff', '--unified=0', '--no-color', '--no-ext-diff', '--src-prefix=a/', '--dst-prefix=b/'];
 const numberedFrom = (lines, start) => lines.map((l, i) => `${String(start + i).padStart(4)}  ${l}`).join('\n');
 const TEST_OR_DEMO = /(^|\/)(tests?|__tests__|spec|e2e|demo|examples?|fixtures?)\/|[._-](test|spec)\.[a-z]+$/i;
 /** [2,3,4,9] -> "2-4,9" */
@@ -182,12 +227,13 @@ export function changedLines(root, base) {
   } catch {
     throw new Error(base ? `Cannot compare with "${base}". Is it a branch or commit in this repo?` : 'This folder is not a git repo with at least one commit. Use: explain bugs <file>');
   }
-  const diff = git(root, ['diff', '--unified=0', '--no-color', '--no-ext-diff', from]);
+  // Fixed prefixes: a user's diff.noprefix / diff.mnemonicPrefix setting must not change how paths are read.
+  const diff = git(root, [...DIFF_ARGS, from]);
   const changed = new Map();
   let file = null;
   for (const line of diff.split('\n')) {
-    const f = line.match(/^\+\+\+ (?:b\/)?(.*)$/);
-    if (f) { file = f[1] === '/dev/null' ? null : f[1].trim(); continue; }
+    const f = diffPath(line);
+    if (f !== undefined) { file = f; continue; }
     const h = line.match(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/);
     if (h && file) {
       const start = Number(h[1]);
@@ -199,7 +245,7 @@ export function changedLines(root, base) {
   }
   // New files count fully, but never dependencies, build output, secrets or lockfiles (same rules as the indexer),
   // even when the repo's .gitignore forgot them.
-  for (const f of git(root, ['ls-files', '--others', '--exclude-standard']).split('\n').filter((p) => p && !skipPath(p)).slice(0, 300)) {
+  for (const f of git(root, ['ls-files', '-z', '--others', '--exclude-standard']).split('\0').filter((p) => p && !skipPath(p)).slice(0, 300)) {
     try { changed.set(f, new Set(readFileSync(join(root, f), 'utf8').split('\n').map((_, i) => i + 1))); } catch {}
   }
   for (const f of [...changed.keys()]) if (skipPath(f)) changed.delete(f);
@@ -214,6 +260,9 @@ function fileContext(root, files, { budget = 26000 } = {}) {
   const names = [];
   const skipped = [];
   const partial = [];
+  const unreadable = [];
+  const shown = []; // line ranges put in the prompt: findings' file:line are checked against these
+  const lineCounts = []; // {path, lines}: a minimal index for citation checks when there is no code index
   let used = 0;
   // Product code first, tests and demos last, so a tight budget is spent where bugs hurt most.
   const ordered = [...files].sort(([a], [b]) => Number(TEST_OR_DEMO.test(a)) - Number(TEST_OR_DEMO.test(b)));
@@ -221,8 +270,9 @@ function fileContext(root, files, { budget = 26000 } = {}) {
     const info = languageFor(file);
     if (!info || info.doc) continue;
     let text;
-    try { text = redact(readFileSync(join(root, file), 'utf8')); } catch { continue; }
+    try { text = redact(readFileSync(join(root, file), 'utf8')); } catch (e) { unreadable.push(`${file} (${e.code || e.message})`); continue; }
     const all = text.split(/\r?\n/);
+    lineCounts.push({ path: file, lines: all.length });
     const syms = info.lang ? extractSymbols(all, info.lang).filter((s) => s.kind !== 'class') : [];
     const touched = lines ? syms.filter((s) => [...lines].some((l) => l >= s.line && l <= s.end)) : syms;
     const ranges = touched.map((s) => [s.line, Math.min(s.end, s.line + 150), s.name]);
@@ -245,18 +295,20 @@ function fileContext(root, files, { budget = 26000 } = {}) {
       parts.push(blk.text);
       chunks.push({ file, line: blk.a, code: blk.code.join('\n') });
       sources.push({ file, line: blk.a, name: blk.name || undefined });
+      shown.push({ file, start: blk.a, end: blk.a + blk.code.length - 1, kind: 'code' });
       if (blk.name) names.push(blk.name);
     }
   }
-  return { parts, chunks, sources, names, skipped, partial };
+  return { parts, chunks, sources, names, skipped, partial, unreadable, shown, lineIndex: { files: lineCounts } };
 }
 
 /** Splits a unified diff into per-file sections. */
 function diffByFile(diff) {
   const out = new Map();
   for (const sec of diff.split(/\n(?=diff --git )/)) {
-    const f = sec.match(/^\+\+\+ (?:b\/)?(.*)$/m)?.[1]?.trim();
-    if (f && f !== '/dev/null') out.set(f, sec);
+    const line = sec.split('\n').find((l) => l.startsWith('+++ '));
+    const f = line && diffPath(line);
+    if (f) out.set(f, sec);
   }
   return out;
 }
@@ -279,7 +331,7 @@ function bugPass(root, files, { index, only, diffSections, budget }) {
   }
   const sig = formatSignals(scanSignals(fc.chunks, { onlyLines: only }));
   if (sig) parts.push(sig);
-  return { context: parts.join('\n\n'), sources: fc.sources, skipped: fc.skipped, partial: fc.partial };
+  return { context: parts.join('\n\n'), sources: fc.sources, skipped: fc.skipped, partial: fc.partial, unreadable: fc.unreadable, shown: fc.shown, lineIndex: fc.lineIndex };
 }
 
 /**
@@ -297,11 +349,12 @@ export async function cmdBugs({ target, base, indexPath, dryRun, failOn, passes 
   const jobs = []; // {question, context, sources}
   let notChecked = [];
   const partial = [];
+  const unreadable = [];
 
   if (target && !existsSync(resolve(root, target))) {
     if (!index) throw new Error(`"${target}" is not a file, and there is no code index to search. Run "explain index" first, or pass a file path.`);
     const r = retrieveForDev(index, { question: target, signals: true });
-    jobs.push({ question: `Find bugs in: ${target}`, context: r.context, sources: r.sources });
+    jobs.push({ question: `Find bugs in: ${target}`, context: r.context, sources: r.sources, shown: r.shown });
   } else {
     let files;
     let only;
@@ -309,9 +362,18 @@ export async function cmdBugs({ target, base, indexPath, dryRun, failOn, passes 
     let question;
     if (target) {
       const abs = resolve(root, target);
-      const list = statSync(abs).isDirectory()
-        ? git(root, ['ls-files', '--', target]).split('\n').filter(Boolean)
-        : [abs.slice(root.length + 1).replace(/\\/g, '/')];
+      const rel = relative(root, abs).split(sep).join('/');
+      if (rel.startsWith('..') || isAbsolute(rel)) throw new Error(`"${target}" is outside ${root}. Run explain bugs from that project (or pass --root).`);
+      let list;
+      if (statSync(abs).isDirectory()) {
+        try {
+          list = git(root, ['ls-files', '-z', '--', rel || '.']).split('\0').filter(Boolean);
+        } catch {
+          list = listFiles(root).filter((p) => !rel || p === rel || p.startsWith(rel + '/')); // not a git repo: walk it
+        }
+        list = list.filter((p) => !skipPath(p));
+        if (list.length > 200) notChecked = list.slice(200);
+      } else list = [rel];
       files = new Map(list.slice(0, 200).map((f) => [f, null]));
       question = `Find bugs in ${target}.`;
     } else {
@@ -328,18 +390,20 @@ export async function cmdBugs({ target, base, indexPath, dryRun, failOn, passes 
     for (let i = 0; i < Math.max(1, passes) && remaining.size; i++) {
       const pass = bugPass(root, remaining, { index, only, diffSections, budget });
       if (!pass) break;
-      jobs.push({ question, context: pass.context, sources: pass.sources });
+      jobs.push({ question, context: pass.context, sources: pass.sources, shown: pass.shown, lineIndex: pass.lineIndex });
       partial.push(...pass.partial);
+      unreadable.push(...pass.unreadable);
       remaining = new Map([...remaining].filter(([f]) => pass.skipped.includes(f)));
     }
-    notChecked = [...remaining.keys()].filter((f) => languageFor(f) && !languageFor(f).doc);
+    notChecked = [...notChecked, ...remaining.keys()].filter((f) => languageFor(f) && !languageFor(f).doc);
     if (!jobs.length) return 'Nothing to check: no source files in the selection.';
   }
 
   const tail = notChecked.length
     ? `\n\nNot checked (still too much after ${jobs.length} passes; use --passes <n> or "explain bugs <file>"):\n${notChecked.map((f) => `  ${f}`).join('\n')}`
     : '';
-  const cut = partial.length ? `\n\nOnly partly checked (file too big for one pass): ${partial.join(', ')}` : '';
+  const cut = (partial.length ? `\n\nOnly partly checked (file too big for one pass): ${partial.join(', ')}` : '')
+    + (unreadable.length ? `\n\nCould not read, so not checked: ${unreadable.join(', ')}` : '');
   if (dryRun) {
     return jobs
       .map((j, i) => `${jobs.length > 1 ? `===== pass ${i + 1} of ${jobs.length} =====\n` : ''}${redact(`SYSTEM:\n${devSystemPrompt({ context: j.context, lens: 'bugs' })}\n\nUSER:\n${j.question}`)}`)
@@ -351,19 +415,43 @@ export async function cmdBugs({ target, base, indexPath, dryRun, failOn, passes 
     call = ({ system, messages }) => ask({ ...llm, model: model || llm.model, system, messages, maxTokens: 2500 });
   }
   const answers = [];
+  const findings = [];
+  let unparsed = 0;
   for (const [i, j] of jobs.entries()) {
     // Redacted here as well as in ask(), so a replacement askFn never sees secrets either.
     const text = await call(redactPrompt({ system: devSystemPrompt({ context: j.context, lens: 'bugs' }), messages: [{ role: 'user', content: j.question }] }));
+    const read = readFindings(text);
+    findings.push(...read.severities);
+    if (!read.severities.length && !read.noBugs) unparsed++;
     const checked = j.sources.length ? '\n\nChecked:\n' + j.sources.slice(0, 15).map((s) => `  ${s.file}:${s.line}  ${s.name || ''}`).join('\n') : '';
-    answers.push((jobs.length > 1 ? `## Part ${i + 1} of ${jobs.length}\n\n` : '') + text + checked);
+    // The file:line of each finding is checked against the code that was actually reviewed.
+    const cites = checkCitations(j.lineIndex || index || { files: [] }, j.shown || [], text);
+    const bad = cites.list.filter((c) => c.status !== 'valid');
+    const citeNote = bad.length ? `\n\nLocations that do not check out (verify before acting on them):\n${bad.map((c) => `  ! ${c.text}  ${c.status === 'invalid' ? 'no such file or line' : 'not in the code that was checked'}`).join('\n')}` : '';
+    answers.push((jobs.length > 1 ? `## Part ${i + 1} of ${jobs.length}\n\n` : '') + text + citeNote + checked);
   }
-  const all = answers.join('\n\n');
+  let all = answers.join('\n\n');
   if (failOn) {
     const levels = { critical: 0, high: 1, medium: 2, low: 3 };
-    const worst = Math.min(...[...all.matchAll(/\[(critical|high|medium|low)\]/gi)].map((m) => levels[m[1].toLowerCase()]), 9);
+    const worst = Math.min(...findings.map((s) => levels[s]), 9);
     if (worst <= levels[failOn]) process.exitCode = 1;
+    // A CI gate must not pass because the answer could not be read.
+    if (unparsed) {
+      process.exitCode = 1;
+      all += `\n\n--fail-on ${failOn}: ${unparsed === 1 ? 'one answer' : `${unparsed} answers`} had neither findings in the expected "**[severity] title**" form nor "No bugs found", so the result cannot be trusted: failing.`;
+    }
   }
   return all + tail + cut;
+}
+
+/**
+ * Severities of the findings in a bug-hunting answer: only finding headings ("**[high] Title** — path:line"),
+ * never severities mentioned in the "Checked and OK" list of dismissed leads or inside the text.
+ */
+export function readFindings(text) {
+  const body = String(text).split(/^\s*(?:#{1,6}\s*|[-*]\s*)?\**\s*Checked and OK\b/im)[0];
+  const severities = [...body.matchAll(/^\s*(?:#{1,6}\s+|[-*]\s+|\d+[.)]\s+)?\*\*\s*\[(critical|high|medium|low)\]/gim)].map((m) => m[1].toLowerCase());
+  return { severities, noBugs: /\bno bugs found\b/i.test(body) };
 }
 
 // ---------------- one-command setup: init + doctor ----------------
@@ -478,6 +566,15 @@ export async function cmdDoctor({ dir = '.', indexPath, ping = false, log = cons
     if (index.gitHead) { try { behind = Number(git(root, ['rev-list', '--count', `${index.gitHead}..HEAD`]).trim()); } catch {} }
     if (behind) warn(`Index is ${behind} commit${behind === 1 ? '' : 's'} behind HEAD`, 'run: explain index   (or add it to a git hook / CI)');
     else if (days > 14) warn(`Index is ${Math.round(days)} days old`, 'run: explain index');
+    // Commits are not the whole story: uncommitted edits move code too, and then cited line numbers are wrong.
+    const stale = staleFiles(root, index);
+    if (stale.unknown) warn('Index has no file fingerprints, so changed files cannot be detected', 'run: explain index');
+    else if (stale.changed.length || stale.missing.length) {
+      const list = [...stale.changed, ...stale.missing.map((p) => `${p} (deleted)`)];
+      warn(`${list.length} indexed file${list.length === 1 ? ' has' : 's have'} changed since indexing, so line numbers in answers may be off: ${list.slice(0, 5).join(', ')}${list.length > 5 ? ', …' : ''}`, 'run: explain index');
+    }
+    if (index.stats.skipped) warn(`${index.stats.skipped} file${index.stats.skipped === 1 ? ' was' : 's were'} found but not indexed (${summarizeSkipped(index.skipped)})`, 'the assistant cannot see them; see "skipped" in the index');
+    if (index.stats.notIndexed) warn(`${index.stats.notIndexed} files were left out by --max-files`, 'raise --max-files to index them');
     if (!index.includeSource) warn('Index has no source code (--no-source): only user mode will work');
     if ((index.version || 1) < INDEX_VERSION) warn('Index was built by an older version: user mode gets no help docs until it is rebuilt', 'run: explain index');
     else if (!index.stats.helpDocs) warn(`User mode has no help docs (none match ${(index.helpDocs || []).join(', ')})`, 'add docs/help/, or list your user docs in explain.config.json "helpDocs"');

@@ -1,6 +1,7 @@
 // Builds the code knowledge index: `explain index` writes it to .explain/index.json.
 // Language-agnostic: any repo, any mix of languages. See languages.js to add one.
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, join, posix } from 'node:path';
 import { languageFor } from './languages.js';
@@ -26,6 +27,25 @@ export const PROVENANCE = {
   'graphify-inferred': { confirmed: false, label: 'inferred by graphify, not read from the source' },
 };
 export const isConfirmed = (via) => via === undefined || !!PROVENANCE[via]?.confirmed; // undefined: an index from before provenance
+
+/** A short fingerprint of a file's content (line endings normalised, so a CRLF checkout matches). */
+export const contentHash = (text) => createHash('sha1').update(String(text).replace(/\r\n/g, '\n')).digest('hex').slice(0, 16);
+
+/**
+ * Which indexed files changed or disappeared since the index was built (their line numbers may be wrong now).
+ * @returns {{changed:string[], missing:string[], unknown:boolean}} unknown: the index predates fingerprints
+ */
+export function staleFiles(root, index) {
+  if (!index.hashes) return { changed: [], missing: [], unknown: true };
+  const changed = [];
+  const missing = [];
+  for (const [path, hash] of Object.entries(index.hashes)) {
+    let text;
+    try { text = readFileSync(join(root, path), 'utf8'); } catch { missing.push(path); continue; }
+    if (contentHash(text) !== hash) changed.push(path);
+  }
+  return { changed, missing, unknown: false };
+}
 
 // Too common to link across files by name alone (`x.save()` could be anything's save).
 const COMMON_NAMES = new Set(('get set has put add run call apply bind push pop map filter reduce find foreach some every join split '
@@ -105,7 +125,8 @@ export function listFiles(root) {
 export function gitHistory(root, maxCommits = 1500) {
   const byFile = new Map();
   try {
-    const out = execFileSync('git', ['-C', root, 'log', '--no-merges', `-n${maxCommits}`, '--date=short', '--format=%x1e%h%x1f%ad%x1f%s', '--name-only'], { encoding: 'utf8', maxBuffer: 1e8, stdio: ['ignore', 'pipe', 'ignore'] });
+    // core.quotepath=off: history for "café.js" is listed as café.js, so it matches the indexed path.
+    const out = execFileSync('git', ['-c', 'core.quotepath=off', '-C', root, 'log', '--no-merges', `-n${maxCommits}`, '--date=short', '--format=%x1e%h%x1f%ad%x1f%s', '--name-only'], { encoding: 'utf8', maxBuffer: 1e8, stdio: ['ignore', 'pipe', 'ignore'] });
     for (const block of out.split('\x1e').slice(1)) {
       const [head, ...names] = block.split('\n');
       const [hash, date, subject] = head.split('\x1f');
@@ -206,16 +227,21 @@ export function buildIndex(root, { includeSource = true, maxFiles = 5000, git = 
   const bodies = new Map(); // symbol id -> code, used for call edges even when source isn't stored
   const langCount = {};
 
+  // Files that were found but not indexed, with why: an index must not look complete when it is not.
+  const skipped = [];
+  const skip = (path, reason) => { skipped.push({ path, reason }); };
+  const hashes = {}; // path -> content fingerprint: lets doctor tell which files changed since indexing
   for (const path of paths) {
     let text;
     try {
-      if (statSync(join(root, path)).size > MAX_FILE_BYTES) continue;
+      if (statSync(join(root, path)).size > MAX_FILE_BYTES) { skip(path, `larger than ${MAX_FILE_BYTES / 1000} kB`); continue; }
       text = readFileSync(join(root, path), 'utf8');
-    } catch { continue; }
-    if (text.slice(0, 8000).includes('\0')) continue; // binary
+    } catch (e) { skip(path, `unreadable (${e.code || e.message})`); continue; }
+    if (text.slice(0, 8000).includes('\0')) { skip(path, 'binary'); continue; }
     const info = languageFor(path);
     const lines = text.split(/\r?\n/);
-    if (lines.length > 3 && text.length / lines.length > 300) continue; // minified / generated
+    if (lines.length > 3 && text.length / lines.length > 300) { skip(path, 'minified or generated (very long lines)'); continue; }
+    hashes[path] = contentHash(text);
     text = redact(text);
     const safeLines = text.split(/\r?\n/);
 
@@ -358,7 +384,9 @@ export function buildIndex(root, { includeSource = true, maxFiles = 5000, git = 
     gitHead: git ? gitHead(root) : null, // lets `explain doctor` tell when the index is out of date
     includeSource,
     helpDocs: helpPatterns,
-    stats: { files: files.length, symbols: symbols.length, routes: routes.length, docs: docs.length, helpDocs: new Set(docs.filter((d) => d.help).map((d) => d.file)).size, languages: langCount },
+    stats: { files: files.length, symbols: symbols.length, routes: routes.length, docs: docs.length, helpDocs: new Set(docs.filter((d) => d.help).map((d) => d.file)).size, skipped: skipped.length, notIndexed: Math.max(0, all.length - paths.length), languages: langCount },
+    skipped: skipped.slice(0, 500),
+    hashes,
     summary: readme ? readme.text.slice(0, 1200) : '',
     files,
     symbols,

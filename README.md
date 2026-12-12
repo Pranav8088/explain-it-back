@@ -43,7 +43,7 @@ npm install --save-dev explain-it-back && npx explain-it-back init
 - checks your AI setup
 - detects your framework and prints the exact two lines to paste, and which file to paste them into
 
-When something is off, `npx explain doctor` tells you what's wrong and how to fix it: a stale index, a missing key, a bad model name (`--ping` tests the AI for real).
+When something is off, `npx explain doctor` tells you what's wrong and how to fix it: a stale index (including files edited since indexing, whose line numbers may have moved), files the index left out and why (too large, binary, minified), a missing key or provider settings that cannot work, a bad model name (`--ping` tests the AI for real).
 
 Zero runtime dependencies, about 160 kB.
 
@@ -117,8 +117,9 @@ explain bugs --base main --fail-on high   # in CI: exit 1 on high/critical findi
 How it works:
 1. **Fast pattern checks** (no AI, free, instant) flag risky lines: SQL built from strings, raw `innerHTML`, empty `catch`, disabled TLS checks, `Math.random()` used for tokens, secrets in logs, Python mutable defaults, money as floats…
 2. The AI gets the **changed functions in full**, the diff, **who calls them** (from the index), and those flags as leads. It must confirm or dismiss each one; style nitpicks are not allowed.
-3. Each finding comes with **severity, `file:line`, a concrete failure scenario, a fix, and a confidence level**.
-4. Large change sets are split across several AI calls automatically (`--passes`). Anything still left over is listed, never silently skipped.
+3. Each finding comes with **severity, `file:line`, a concrete failure scenario, a fix, and a confidence level**. Every `file:line` is checked against the code that was reviewed; locations that do not exist are flagged under the answer.
+4. Large change sets are split across several AI calls automatically (`--passes`). Anything still left over (or unreadable) is listed, never silently skipped.
+5. With `--fail-on`, only real findings count (`**[high] title**` headings), not leads the AI dismissed under "Checked and OK". If an answer can be read neither as findings nor as "No bugs found", the gate fails rather than passing blindly.
 
 It's also in the widget: in Dev mode, pick an element and click **Find bugs** to check the whole code path behind it.
 
