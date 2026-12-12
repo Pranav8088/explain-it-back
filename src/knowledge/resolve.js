@@ -218,6 +218,8 @@ export function createResolver(catalog) {
       // Nothing by that name in the repo: a library or built-in call. Only keep it when an import says it is ours.
       const b = ctxOf(file).bindings.get(ref.target_name);
       if (b?.file) return place(unresolved(`imported from ${b.file} but not found there`));
+      // Imported from a project path (./x, ../x) that is not in the repository (deleted, moved, or not indexed).
+      if (b && /^(\.|\/|@\/|~\/)/.test(b.spec)) return place(unresolved(`imported from ${b.spec}, which is not in the indexed code`));
       return place({ dst: null, status: 'external', provenance: 'unresolved', confidence: 0, candidates: null });
     }
     if (hit.status === 'resolved' && (type === 'ROUTES_TO' || type === 'HANDLES') && ['extracted', 'import-resolved'].includes(hit.provenance)) {

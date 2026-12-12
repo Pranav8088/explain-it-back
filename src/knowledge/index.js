@@ -1,0 +1,141 @@
+// The knowledge engine: one object the CLI and the server use.
+//
+//   const engine = await openKnowledge({ dir: '.explain', root: '.' });
+//   await engine.build();                                  // incremental; { full: true } rebuilds
+//   const r = await engine.answer({ question, askFn });    // retrieve -> LLM -> validate -> remember
+//   engine.feedback(r.answerId, 'confirm');                // promote to verified (if evidence checks out)
+//
+// Needs Node >= 22.5 (built-in node:sqlite). KnowledgeEngine.available() says whether it can run.
+import { existsSync, mkdirSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { buildKnowledge } from './build.js';
+import { createHashEmbedder, embedderFromEnv } from './embed.js';
+import { COMPACT_RULES, EVIDENCE_RULES, formatEvidence, NOTHING_FOUND } from './format.js';
+import { Memory } from './memory.js';
+import { detectMeta, report, statusReport } from './reports.js';
+import { analyzeQuestion, retrieveEvidence } from './retrieve.js';
+import { sqliteAvailable, unavailableReason } from './sqlite.js';
+import { CodeStore, MemoryStore } from './store.js';
+import { confidence, validateAnswer } from './validate.js';
+import { createFlatVectorStore } from './vectors.js';
+
+export { analyzeQuestion, detectMeta, formatEvidence, validateAnswer, confidence };
+export const KNOWLEDGE_FILE = 'knowledge.db';
+export const MEMORY_FILE = 'memory.db';
+
+/**
+ * How much evidence a model gets, and in which style. Small local models get a smaller, compact package.
+ * EXPLAIN_CONTEXT_TOKENS overrides the budget; EXPLAIN_PROMPT_STYLE=compact|full overrides the style.
+ */
+export function contextProfile(llm = {}, env = process.env) {
+  const local = !!llm?.baseUrl && /localhost|127\.0\.0\.1|\[::1\]|0\.0\.0\.0|\.local\b/.test(llm.baseUrl);
+  const budget = Number(env.EXPLAIN_CONTEXT_TOKENS) || (local ? 3000 : 8000);
+  const style = env.EXPLAIN_PROMPT_STYLE === 'full' || env.EXPLAIN_PROMPT_STYLE === 'compact' ? env.EXPLAIN_PROMPT_STYLE : local || budget < 4000 ? 'compact' : 'full';
+  return { budgetTokens: budget, style, maxTokens: local ? 900 : 1800, local };
+}
+
+export class KnowledgeEngine {
+  static available() { return sqliteAvailable(); }
+  static unavailableReason() { return unavailableReason(); }
+
+  /** @param {{code: CodeStore, memory?: MemoryStore|null, embedder?: object|null, root?: string}} o */
+  constructor({ code, memory = null, embedder = createHashEmbedder(), root = '.' }) {
+    this.code = code;
+    this.root = root;
+    this.embedder = embedder;
+    // Query-time embedding must use the same model the index was built with; otherwise skip vectors.
+    const built = code.meta('embedder');
+    this.queryEmbedder = embedder && (!built || built === embedder.id) && embedder.embedOne ? embedder : built?.startsWith('hash-') ? createHashEmbedder() : null;
+    this.vectors = this.queryEmbedder ? createFlatVectorStore(code, { model: this.queryEmbedder.id }) : null;
+    this.memory = memory ? new Memory(memory, code, this.queryEmbedder) : null;
+  }
+
+  async build(o = {}) {
+    const stats = await buildKnowledge({ code: this.code, root: this.root, embedder: this.embedder, ...o });
+    this.vectors?.invalidate();
+    if (this.memory) stats.staleAnswers = this.memory.sweepStale();
+    return stats;
+  }
+
+  retrieve({ question, element, pageUrl, lens, budgetTokens = 8000, usePrior = true } = {}) {
+    const priorAnswers = usePrior && this.memory ? this.memory.similarVerified(question || '', { lens, element }) : [];
+    return retrieveEvidence({ code: this.code, vectors: this.vectors, embedder: this.queryEmbedder }, { question, element, pageUrl, lens, budgetTokens, priorAnswers });
+  }
+
+  prompt(pkg, { style = 'full' } = {}) {
+    return { context: pkg.found ? formatEvidence(pkg, { style }) : NOTHING_FOUND, rules: style === 'compact' ? COMPACT_RULES : EVIDENCE_RULES };
+  }
+
+  /**
+   * The whole pipeline. Never calls the model for questions about the knowledge itself or for a reusable verified answer.
+   * @param {object} o
+   * @param {(o:{system:string, messages:object[], maxTokens:number}) => Promise<string>} o.askFn
+   * @param {(context:string) => string} [o.systemFor]  builds the system prompt from the evidence text (lens rules etc.)
+   * @param {object[]} [o.messages]  conversation; the last user message is the question unless `question` is given
+   */
+  async answer({ question, messages, element, pageUrl, lens = 'explain', askFn, systemFor, profile = contextProfile(), lastAnswerId, remember = true, fresh = false, model } = {}) {
+    question = question || [...(messages || [])].reverse().find((m) => m.role === 'user')?.content || '';
+    const meta = detectMeta(question);
+    if (meta) return { text: report(this, meta, { answerId: lastAnswerId }), sources: [], answerId: null, evidence: { kind: 'report', report: meta, deterministic: true } };
+    if (!fresh && this.memory && lens !== 'quiz') {
+      const hit = this.memory.findReusable({ question, lens, element });
+      if (hit) {
+        const a = hit.answer;
+        return {
+          text: a.text, answerId: a.id,
+          sources: this.memory.store.evidence(a.id).filter((e) => e.role === 'item').slice(0, 12).map((e) => ({ file: e.file, line: e.start_line, name: e.entity_id.split('#').pop() })),
+          evidence: { reused: { answerId: a.id, verifiedAt: a.verified_at, note: 'Verified answer reused: every piece of code it was based on is unchanged.' }, confidence: { level: a.confidence, score: a.confidence_score }, coverage: a.coverage, gaps: a.gaps, citations: a.citations, status: 'verified' },
+        };
+      }
+    }
+    const pkg = this.retrieve({ question, element, pageUrl, lens, budgetTokens: profile.budgetTokens });
+    const { context, rules } = this.prompt(pkg, { style: profile.style });
+    const system = (systemFor ? systemFor(context) : context) + '\n\n' + rules;
+    const text = await askFn({ system, messages: messages?.length ? messages : [{ role: 'user', content: question }], maxTokens: profile.maxTokens });
+    const validation = validateAnswer(pkg, text, this.code);
+    const conf = confidence(pkg, validation);
+    let answerId = null;
+    if (remember && this.memory && pkg.found && lens !== 'quiz') {
+      try { answerId = this.memory.record({ question, lens, element, pkg, text, validation, confidence: conf, model }); } catch { /* memory is best effort: never fail an answer over it */ }
+    }
+    return {
+      text,
+      answerId,
+      sources: pkg.items.slice(0, 20).map((i) => ({ file: i.file, line: i.start, name: i.qname })).concat(pkg.docs.slice(0, 4).map((d) => ({ file: d.file, line: d.start, name: d.heading }))),
+      evidence: {
+        status: answerId ? 'unverified' : null,
+        confidence: conf,
+        coverage: pkg.coverage && { complete: pkg.coverage.complete, score: pkg.coverage.score, stages: pkg.coverage.stages.map((s) => ({ stage: s.stage, label: s.label, status: s.status, note: s.note })) },
+        gaps: pkg.gaps.slice(0, 15),
+        citations: { status: validation.status, valid: validation.valid, outside: validation.outside, invalid: validation.invalid, list: validation.citations.slice(0, 20).map((c) => ({ text: c.text, status: c.status, reason: c.reason || null })) },
+        generation: pkg.generation,
+        tokens: pkg.tokens,
+      },
+      pkg,
+      system,
+    };
+  }
+
+  feedback(answerId, verdict, o) { if (!this.memory) throw new Error('Question memory is off.'); return this.memory.feedback(Number(answerId), verdict, o); }
+  report(kind, o) { return report(this, kind, o); }
+  status() { return statusReport(this); }
+  close() { this.code.close(); this.memory?.store.close(); }
+}
+
+/**
+ * Opens (creating if needed) the knowledge engine for a repository.
+ * @param {{dir?: string, root?: string, memory?: boolean, embedder?: object, codePath?: string, memoryPath?: string}} o
+ */
+export function openKnowledge({ dir = '.explain', root = '.', memory = true, embedder, codePath, memoryPath } = {}) {
+  if (!sqliteAvailable()) throw new Error(unavailableReason());
+  const base = resolve(dir);
+  if (!codePath || !memoryPath) mkdirSync(base, { recursive: true });
+  const code = new CodeStore(codePath || join(base, KNOWLEDGE_FILE));
+  const mem = memory ? new MemoryStore(memoryPath || join(base, MEMORY_FILE)) : null;
+  let emb = embedder;
+  if (emb === undefined) { try { emb = embedderFromEnv(); } catch { emb = createHashEmbedder(); } }
+  return new KnowledgeEngine({ code, memory: mem, embedder: emb, root });
+}
+
+/** Is there a knowledge graph next to this index? */
+export const hasKnowledge = (dir) => existsSync(join(resolve(dir), KNOWLEDGE_FILE));

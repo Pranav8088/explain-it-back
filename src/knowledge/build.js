@@ -127,7 +127,7 @@ export async function buildKnowledge({ code, root, embedder = null, full = false
       // Unchanged content with a new mtime: just remember the new mtime.
       for (const [p, v] of s.current) if (v.touch) code.touchFile(p, v.mtime);
       if (nothingToDo && !graph) {
-        code.publish(gen, { ...stats, ...code.counts(), ms: Date.now() - t0, noChanges: true });
+        code.publish(gen, { ...code.counts(), ...stats, ms: Date.now() - t0, noChanges: true });
         return;
       }
       const removedIds = new Set();
@@ -269,7 +269,7 @@ export async function buildKnowledge({ code, root, embedder = null, full = false
       if (!code.meta('repo_id')) code.setMeta('repo_id', repoIdFor(root));
       code.setMeta('root_name', basename(root));
       hooks.beforeCommit?.();
-      code.publish(gen, { ...stats, ...code.counts(), ms: Date.now() - t0 });
+      code.publish(gen, { ...code.counts(), ...stats, ms: Date.now() - t0 });
     });
   } catch (e) {
     // The transaction rolled back: readers still see the previous generation, unchanged.

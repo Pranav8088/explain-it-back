@@ -65,6 +65,9 @@ export function confidence(pkg, validation) {
   const cite = !validation ? 0.7 : validation.status === 'valid' ? 1 : validation.status === 'none' ? 0.5 : validation.status === 'partial' ? 0.55 : 0.1;
   if (validation) reasons.push(validation.total ? `${validation.valid}/${validation.total} citations inside the evidence` : 'no citations');
   const gapPenalty = Math.min(0.3, pkg.gaps.filter((g) => g.type === 'edge' || g.type === 'stage').length * 0.05);
-  const score = Math.max(0, Math.min(1, 0.4 * edgeScore + 0.3 * cov + 0.3 * cite - gapPenalty));
+  let score = Math.max(0, Math.min(1, 0.4 * edgeScore + 0.3 * cov + 0.3 * cite - gapPenalty));
+  // A citation that points at nothing real is a fabricated claim: the answer cannot be "high" confidence.
+  if (validation?.invalid) { score = Math.min(score, 0.6); reasons.push(`${validation.invalid} citation(s) point at code that does not exist`); }
+  if (pkg.coverage && !pkg.coverage.complete) score = Math.min(score, 0.74);
   return { level: score >= 0.75 ? 'high' : score >= 0.5 ? 'medium' : 'low', score: Number(score.toFixed(2)), reasons };
 }
