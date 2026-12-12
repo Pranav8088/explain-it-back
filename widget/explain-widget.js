@@ -15,6 +15,9 @@ import { collectScreen, createRecorder } from './runtime.js';
 
 const SETTINGS_KEY = 'explain-it-back:settings';
 const CHAT_KEY = 'explain-it-back:chat';
+// API keys and developer tokens: kept for this browser tab only (sessionStorage) unless the user ticks
+// "Remember on this device". localStorage is readable by any script on the page, forever.
+const SECRETS_KEY = 'explain-it-back:secrets';
 const QUIZ_LENGTH = 3;
 const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
 const DEV_LENSES = [
@@ -67,6 +70,8 @@ class ExplainWidget extends HTMLElement {
     this.server = this.getAttribute('server')?.replace(/\/+$/, '') || null;
     this.config = null;
     this.settings = this.#load(localStorage, SETTINGS_KEY, {});
+    this.secrets = this.#loadSecrets();
+    this.queue = Promise.resolve();
     const root = this.attachShadow({ mode: 'open' });
     root.innerHTML = `
       <link rel="stylesheet" href="${STYLESHEET}">
@@ -85,6 +90,7 @@ class ExplainWidget extends HTMLElement {
           <label data-direct>API key <input id="key" type="password" autocomplete="off" placeholder="stored only in this browser"></label>
           <label data-direct>Model <input id="model" placeholder="default"></label>
           <label data-server>Developer token <input id="devtoken" type="password" autocomplete="off" placeholder="unlocks Dev mode"></label>
+          <label><input id="remember" class="eib-check" type="checkbox"> Remember keys on this device</label>
           <label><input id="speak" class="eib-check" type="checkbox"> Read answers aloud</label>
           <button id="save">Save</button>
         </div>
@@ -134,6 +140,7 @@ class ExplainWidget extends HTMLElement {
     $('provider').value = this.settings.provider || this.getAttribute('provider') || 'anthropic';
     $('model').value = this.settings.model || this.getAttribute('model') || '';
     $('speak').checked = !!this.settings.speak;
+    $('remember').checked = !!this.secrets.remember;
 
     // Restore the conversation so it survives page navigations.
     const saved = this.#load(sessionStorage, CHAT_KEY, { open: false, msgs: [] });
@@ -155,6 +162,27 @@ class ExplainWidget extends HTMLElement {
   #load(store, key, fallback) {
     try { return JSON.parse(store.getItem(key)) || fallback; } catch { return fallback; }
   }
+  /** Secrets live apart from other settings. Older versions kept them in localStorage settings: moved out. */
+  #loadSecrets() {
+    const remembered = this.#load(localStorage, SECRETS_KEY, null);
+    const session = this.#load(sessionStorage, SECRETS_KEY, null);
+    const secrets = remembered ? { ...remembered, remember: true } : session || { remember: false };
+    if (this.settings.devToken || this.settings.apiKey) {
+      secrets.devToken ||= this.settings.devToken;
+      secrets.apiKey ||= this.settings.apiKey;
+      delete this.settings.devToken;
+      delete this.settings.apiKey;
+      try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(this.settings)); } catch {}
+      this.#storeSecrets(secrets);
+    }
+    return secrets;
+  }
+  #storeSecrets(secrets) {
+    const { remember, ...values } = secrets;
+    try {
+      if (remember) { localStorage.setItem(SECRETS_KEY, JSON.stringify(values)); sessionStorage.removeItem(SECRETS_KEY); } else { sessionStorage.setItem(SECRETS_KEY, JSON.stringify(values)); localStorage.removeItem(SECRETS_KEY); }
+    } catch {}
+  }
   #persist() {
     try {
       sessionStorage.setItem(CHAT_KEY, JSON.stringify({ open: !this.$('panel').hidden, msgs: this.msgs.slice(-30), quiz: this.quiz, mode: this.mode, lastAnswerId: this.lastAnswerId }));
@@ -170,22 +198,18 @@ class ExplainWidget extends HTMLElement {
   }
   #saveSettings() {
     const $ = this.$;
-    this.settings = {
-      provider: $('provider').value,
-      apiKey: $('key').value || this.settings.apiKey || '',
-      model: $('model').value.trim(),
-      devToken: $('devtoken').value || this.settings.devToken || '',
-      speak: $('speak').checked,
-    };
+    this.settings = { provider: $('provider').value, model: $('model').value.trim(), speak: $('speak').checked };
+    this.secrets = { apiKey: $('key').value || this.secrets.apiKey || '', devToken: $('devtoken').value || this.secrets.devToken || '', remember: $('remember').checked };
     try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(this.settings)); } catch {}
+    this.#storeSecrets(this.secrets);
     $('key').value = '';
     $('devtoken').value = '';
     $('settings').hidden = true;
     if (this.server) {
-      this.#say('bot', this.settings.devToken ? 'Saved. Developer token stored in this browser.' : 'Saved.');
+      this.#say('bot', this.secrets.devToken ? `Saved. Developer token kept ${this.secrets.remember ? 'on this device' : 'for this tab only'}.` : 'Saved.');
       this.#loadConfig();
     } else {
-      this.#say('bot', this.settings.apiKey ? 'Saved. AI explanations are on.' : 'Saved. No API key yet, so only navigation commands work.');
+      this.#say('bot', this.secrets.apiKey ? `Saved. AI explanations are on (key kept ${this.secrets.remember ? 'on this device' : 'for this tab only'}).` : 'Saved. No API key yet, so only navigation commands work.');
     }
   }
   async #loadConfig() {
@@ -201,7 +225,7 @@ class ExplainWidget extends HTMLElement {
     return !!this.server && !!this.config && this.config.modes?.dev !== 'off';
   }
   #setMode(mode) {
-    if (mode === 'dev' && this.config?.modes?.dev === 'token' && !this.settings.devToken) {
+    if (mode === 'dev' && this.config?.modes?.dev === 'token' && !this.secrets.devToken) {
       this.$('settings').hidden = false;
       return this.#say('bot', 'Developer mode needs the developer token from your team. Enter it in ⚙ settings.');
     }
@@ -330,6 +354,7 @@ class ExplainWidget extends HTMLElement {
     return box;
   }
   #thinking(on) {
+    this.$('log').setAttribute('aria-busy', String(!!on));
     this.$('log').querySelector('.thinking')?.remove();
     if (on) {
       const d = document.createElement('div');
@@ -348,7 +373,17 @@ class ExplainWidget extends HTMLElement {
     await this.send(text);
   }
 
-  async send(text) {
+  /** Runs conversation steps strictly in order, so overlapping sends cannot interleave history or the quiz. */
+  #enqueue(fn) {
+    const run = this.queue.then(fn);
+    this.queue = run.catch(() => {});
+    return run;
+  }
+
+  /** Public: send a message as if typed. Queued behind anything still running. */
+  send(text, { lens } = {}) { return this.#enqueue(() => this.#sendNow(text, lens)); }
+
+  async #sendNow(text, lens) {
     this.#say('user', text);
     if (this.quiz) return this.#quizAnswer(text);
     if (isQuizRequest(text)) return this.#startQuiz();
@@ -363,22 +398,20 @@ class ExplainWidget extends HTMLElement {
     }
     this.history.push({ role: 'user', content: text });
     try {
-      const { text: answer, sources, evidence, answerId } = await this.#ask({ messages: this.history.slice(-10), lens: this.lens || 'explain' });
+      const { text: answer, sources, evidence, answerId } = await this.#ask({ messages: this.history.slice(-10), lens: lens || 'explain' });
       this.history.push({ role: 'assistant', content: answer });
       if (answerId) this.lastAnswerId = answerId;
       this.#say('bot', answer, sources, evidence, answerId);
     } catch (e) {
       this.history.pop();
       this.#say('err', String(e.message || e));
-    } finally {
-      this.lens = null;
     }
   }
   #canAsk() {
-    return !!(this.server || this.settings.apiKey || this.getAttribute('proxy-url'));
+    return !!(this.server || this.secrets.apiKey || this.getAttribute('proxy-url'));
   }
   #headers() {
-    return { 'content-type': 'application/json', ...(this.settings.devToken ? { 'x-explain-dev-token': this.settings.devToken } : {}) };
+    return { 'content-type': 'application/json', ...(this.secrets.devToken ? { 'x-explain-dev-token': this.secrets.devToken } : {}) };
   }
   #page() {
     const ctx = collectPageContext(document, window, { selected: this.selected });
@@ -402,7 +435,7 @@ class ExplainWidget extends HTMLElement {
       const provider = this.settings.provider || this.getAttribute('provider') || 'anthropic';
       const text = await ask({
         provider,
-        apiKey: this.settings.apiKey,
+        apiKey: this.secrets.apiKey,
         model: this.settings.model || this.getAttribute('model') || defaultModel(provider),
         proxyUrl: this.getAttribute('proxy-url') || undefined,
         browser: true,
@@ -419,19 +452,19 @@ class ExplainWidget extends HTMLElement {
   async #runLens(lens) {
     if (lens === 'quiz') return this.send('quiz me');
     if (lens === 'record') return this.#recordClick();
-    if (lens === 'screen') return this.#mapScreen();
+    if (lens === 'screen') return this.#enqueue(() => this.#mapScreen());
     if (lens === 'overview') {
-      this.#say('user', 'Give me the architecture overview.');
-      try {
-        const { text, sources } = await this.#ask({ messages: [{ role: 'user', content: 'Give me the architecture overview.' }], route: 'overview' });
-        this.#say('bot', text, sources);
-      } catch (e) { this.#say('err', String(e.message || e)); }
-      return;
+      return this.#enqueue(async () => {
+        this.#say('user', 'Give me the architecture overview.');
+        try {
+          const { text, sources } = await this.#ask({ messages: [{ role: 'user', content: 'Give me the architecture overview.' }], route: 'overview' });
+          this.#say('bot', text, sources);
+        } catch (e) { this.#say('err', String(e.message || e)); }
+      });
     }
     const subject = this.selected ? `this <${describeElement(this.selected).tag}>${describeElement(this.selected).text ? ` "${describeElement(this.selected).text.slice(0, 40)}"` : ''}` : 'this screen';
     const q = { explain: `Explain ${subject}.`, what: `What does ${subject} do?`, how: `How does ${subject} work, step by step?`, why: `Why is ${subject} built this way?`, design: `What are the design and engineering decisions behind ${subject}?`, improve: `How could ${subject} be made better?`, flow: `Trace the full flow of ${subject}, end to end.`, bugs: `Find bugs in ${subject} and the code it runs.` }[lens];
-    this.lens = lens;
-    return this.send(q);
+    return this.send(q, { lens });
   }
 
   // ---------- runtime screen intelligence (developer mode) ----------

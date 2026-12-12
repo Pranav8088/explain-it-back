@@ -93,7 +93,9 @@ try {
   assert.ok((await W(page).log()).some((m) => m.includes('Sources:')), 'sources restored');
 
   // 6. A wrong token is refused by the server, and the error is shown.
-  await page.evaluate(() => { const s = JSON.parse(localStorage.getItem('explain-it-back:settings')); s.devToken = 'nope'; localStorage.setItem('explain-it-back:settings', JSON.stringify(s)); });
+  // The token is kept for this tab only (sessionStorage), never in localStorage unless "remember" is ticked.
+  assert.equal(await page.evaluate(() => JSON.stringify(localStorage).includes('team-secret')), false, 'dev token not in localStorage');
+  await page.evaluate(() => { const s = JSON.parse(sessionStorage.getItem('explain-it-back:secrets')); s.devToken = 'nope'; sessionStorage.setItem('explain-it-back:secrets', JSON.stringify(s)); });
   await page.reload();
   await page.waitForSelector('#log .msg');
   assert.ok((await W(page).log()).some((m) => m.includes('Sources:')), 'history survives a second page load too');
@@ -102,8 +104,30 @@ try {
   await page.waitForFunction(() => document.querySelector('explain-widget').shadowRoot.querySelector('.msg.err'));
   assert.match((await W(page).log()).at(-1), /developer token|Developer mode/);
 
+  // 7. A token stored in plain localStorage by an older version is moved out on load.
+  {
+    const p2 = await ctx.newPage();
+    await p2.goto(url);
+    await p2.evaluate(() => { localStorage.setItem('explain-it-back:settings', JSON.stringify({ provider: 'anthropic', devToken: 'team-secret' })); sessionStorage.clear(); });
+    await p2.reload();
+    await p2.waitForSelector('#log .msg', { state: 'attached' });
+    assert.equal(await p2.evaluate(() => localStorage.getItem('explain-it-back:settings').includes('team-secret')), false, 'legacy token removed from localStorage');
+    assert.equal(await p2.evaluate(() => JSON.parse(sessionStorage.getItem('explain-it-back:secrets')).devToken), 'team-secret', 'and kept for this tab');
+    // 8. Overlapping sends run one at a time, in order: history cannot interleave.
+    await p2.locator('#fab').click();
+    const before = calls.length;
+    for (const q of ['first question', 'second question', 'third question']) { await p2.locator('#input').fill(q); await p2.locator('#input').press('Enter'); }
+    await untilCalls(before + 3, 15000);
+    const lasts = calls.slice(before).map((c) => c.messages.at(-1).content);
+    assert.deepEqual(lasts, ['first question', 'second question', 'third question']);
+    const users = calls.slice(before).map((c) => c.messages.filter((m) => m.role === 'user').map((m) => m.content));
+    assert.ok(users[1].indexOf('first question') < users[1].indexOf('second question'), 'each request sees the earlier turns in order');
+    assert.equal(calls[before + 1].messages.filter((m) => m.role === 'assistant').length >= 1, true, 'the second request already includes the first answer');
+    await p2.close();
+  }
+
   assert.deepEqual(errors, []);
-  console.log('e2e dev mode: all 6 scenarios passed');
+  console.log('e2e dev mode: all 8 scenarios passed');
 } finally {
   await browser.close();
   server.close();
