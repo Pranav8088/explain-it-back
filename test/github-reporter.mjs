@@ -14,7 +14,7 @@ export default async function* githubReporter(source) {
     if (err?.failureType === 'subtestsFailed') continue; // the failing subtest is reported itself
     const message = [err?.cause?.message || err?.message || String(err || 'failed'), err?.cause?.stack?.split('\n').slice(1, 4).join('\n')].filter(Boolean).join('\n').slice(0, 4000);
     let file = d.file || '';
-    try { if (file.startsWith('file:')) file = fileURLToPath(file); file = relative(process.cwd(), file).replace(/\/g, '/'); } catch { /* keep */ }
+    try { if (file.startsWith('file:')) file = fileURLToPath(file); file = relative(process.cwd(), file).split('\\').join('/'); } catch { /* keep */ }
     yield `::error file=${prop(file)},line=${d.line || 1},title=${prop(String(d.name).slice(0, 200))}::${data(message)}\n`;
   }
 }
