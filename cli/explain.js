@@ -18,7 +18,7 @@ import { parseArgs } from 'node:util';
 import { ask } from '../src/llm.js';
 import { redact } from '../src/redact.js';
 import { escapeAttr, escapeTags } from '../src/escape.js';
-import { llmFromEnv } from '../server/explain-server.js';
+import { llmFromEnv, llmProblem } from '../server/explain-server.js';
 import { QUIZ_RULES, parseQuizCommand, quizStart, quizTurn } from '../src/quiz.js';
 import { buildGraph } from './graph.js';
 import { cmdKnowledge, cmdKnowledgeBuild, cmdKnowledgeWatch } from './commands.js';
@@ -279,6 +279,7 @@ async function main() {
   // Same provider settings as every other command (incl. OPENAI_BASE_URL for local models).
   const llm = llmFromEnv();
   if (!llm || (!llm.apiKey && !llm.baseUrl)) throw new Error('Set ANTHROPIC_API_KEY, OPENAI_API_KEY or OPENAI_BASE_URL (or use --dry-run to see the prompt).');
+  if (llmProblem(llm)) throw new Error(llmProblem(llm));
 
   if (values.quiz) {
     const askFn = (messages) => ask({ ...llm, system: prompt.system, messages, maxTokens: 800 });

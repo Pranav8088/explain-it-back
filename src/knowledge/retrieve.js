@@ -58,7 +58,7 @@ export function analyzeQuestion(text, lens) {
  * @param {object} ctx  {code, vectors, embedder, memory}
  * @param {object} o    {question, element, pageUrl, lens, budgetTokens, priorAnswers}
  */
-export function retrieveEvidence(ctx, { question = '', element, pageUrl, lens, budgetTokens = 8000, priorAnswers = [], includeTests } = {}) {
+export function retrieveEvidence(ctx, { question = '', element, pageUrl, lens, budgetTokens = 8000, priorAnswers = [], includeTests, observations = [] } = {}) {
   const { code } = ctx;
   const a = analyzeQuestion([question, element?.text].filter(Boolean).join(' '), lens);
   if (element) a.flowish = a.flowish || ['explain', 'flow', 'what'].includes(a.intent);
@@ -168,6 +168,21 @@ export function retrieveEvidence(ctx, { question = '', element, pageUrl, lens, b
     if (e.status !== 'resolved') unresolved.push(e);
   };
   const maxNodes = a.flowish ? 26 : 16;
+  // Recorded clicks: routes the running app really called right after this element was clicked. They join the
+  // walk as seeds (so the backend path is followed), and are linked below as corroboration, never as proof.
+  const observedRoutes = new Map(); // route id -> {count, statuses, sameGeneration}
+  const unmatchedObs = [];
+  for (const o of observations) {
+    if (!o.route_id) { unmatchedObs.push(o); continue; }
+    const r = code.entity(o.route_id);
+    if (!r) { unmatchedObs.push(o); continue; }
+    const cur = observedRoutes.get(r.id) || { count: 0, statuses: new Set(), sameGeneration: false, method: o.method, path: o.path };
+    cur.count++;
+    if (o.status != null) cur.statuses.add(o.status);
+    if (o.generation === code.currentGeneration()) cur.sameGeneration = true;
+    observedRoutes.set(r.id, cur);
+    addNode(r, 'observed', 1, 'inferred');
+  }
   // Forward: what happens next.
   let frontier = [...nodes.values()].map((n) => n.entity.id);
   for (let depth = 1; depth <= (a.flowish ? 6 : 3) && frontier.length && nodes.size < maxNodes; depth++) {
@@ -218,6 +233,24 @@ export function retrieveEvidence(ctx, { question = '', element, pageUrl, lens, b
       if (e.status === 'resolved' && e.src) { const m = code.entity(e.src); if (m) { addNode(m, 'middleware', n.depth, labelOf(e.provenance)); middleware.push({ route: n.entity.id, id: m.id, label: labelOf(e.provenance) }); } }
     }
   }
+  // Link recordings to the path. A relationship the code shows keeps its own label; the recording is added to its
+  // provenance as corroboration. A route reached only through a recording is linked as runtime-correlated (inferred).
+  const observedNotes = [];
+  for (const [routeId, o] of observedRoutes) {
+    const statuses = [...o.statuses].join('/') || '?';
+    const fromCode = [...edges.values()].filter((e) => e.type === 'REQUESTS' && e.dst === routeId && e.status === 'resolved');
+    if (fromCode.length) {
+      for (const e of fromCode) { if (!e.provenances.includes('runtime-observed')) e.provenances.push('runtime-observed'); e.observed = { count: o.count, statuses }; }
+      observedNotes.push(`Recorded clicks (${o.count}) called ${code.entity(routeId)?.name} → ${statuses}, matching what the code shows${o.sameGeneration ? '' : ' (recorded on an earlier version of the code)'}.`);
+    } else {
+      const from = located?.handlers[0]?.id || located?.events[0]?.id || null;
+      takeEdge({ id: `obs:${routeId}`, src: from, dst: routeId, type: 'REQUESTS', target_name: `${o.method} ${o.path}`, status: 'resolved', provenance: 'runtime-correlated', confidence: 0.5, origin_file: null, line: null, data: { observed: { count: o.count, statuses } } });
+      observedNotes.push(`A recorded click called ${code.entity(routeId)?.name} → ${statuses}, but no code path from the element to it was found in the index (inferred link).`);
+    }
+  }
+  for (const o of unmatchedObs.slice(0, 5)) {
+    observedNotes.push(o.host ? `A recorded click called the third-party service ${o.host} (${o.method} ${o.path} → ${o.status ?? '?'}): outside this repository.` : `A recorded click called ${o.method} ${o.path} → ${o.status ?? '?'}, which matches no route in the code index (another service, or code that is not indexed).`);
+  }
   const globalMiddleware = code.edgesFrom(`file:${[...nodes.values()].find((n) => n.entity.kind === 'route')?.entity.file}`, ['USES']).filter((e) => e.data?.role === 'middleware' && e.status === 'resolved');
 
   // ---------- order: execution order from the entry points ----------
@@ -233,6 +266,8 @@ export function retrieveEvidence(ctx, { question = '', element, pageUrl, lens, b
   // ---------- gaps ----------
   const gaps = [];
   for (const n of notes) gaps.push({ type: 'note', text: n });
+  // Runtime evidence is reported with its own type: corroboration is not a gap (an unmatched request is).
+  for (const n of observedNotes) gaps.push({ type: 'runtime', text: n });
   if (coverage) for (const s of coverage.stages) if (s.status === 'missing' || s.status === 'unresolved') gaps.push({ type: 'stage', stage: s.stage, text: `${s.label}: ${s.status === 'missing' ? 'not found in the indexed code' : 'found a reference but could not resolve it'}${s.note ? ` (${s.note})` : ''}` });
   for (const e of unresolved) {
     const from = code.entity(e.src)?.qname || e.src;

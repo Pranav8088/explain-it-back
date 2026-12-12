@@ -11,6 +11,7 @@ import { parseIntent, performIntent } from '../src/nav.js';
 import { collectPageContext, buildSystemPrompt } from '../src/context.js';
 import { QUIZ_RULES, isQuizRequest, parseQuizCommand, quizStart, quizTurn } from '../src/quiz.js';
 import { renderMarkdown } from '../src/markdown.js';
+import { collectScreen, createRecorder } from './runtime.js';
 
 const SETTINGS_KEY = 'explain-it-back:settings';
 const CHAT_KEY = 'explain-it-back:chat';
@@ -19,6 +20,7 @@ const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
 const DEV_LENSES = [
   ['explain', 'Explain'], ['what', 'What'], ['how', 'How'], ['why', 'Why'], ['design', 'Design'],
   ['improve', 'Improve'], ['bugs', 'Find bugs'], ['flow', 'Trace flow'], ['quiz', 'Quiz me'], ['overview', 'Architecture'],
+  ['record', '⏺ Record a click'], ['screen', '🗺 Map this screen'],
 ];
 
 // All styling lives in widget/explain-widget.css (design tokens, light/dark themes, responsive rules).
@@ -26,6 +28,8 @@ const STYLESHEET = new URL('./explain-widget.css', import.meta.url).href;
 const STATUS_LABEL = { verified: 'verified', inferred: 'inferred', missing: 'missing', unresolved: 'unresolved', not_detected: 'not detected', not_applicable: 'n/a' };
 
 const ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-5 4v-4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z"/></svg>';
+
+const isTypedField = (el) => /^(input|textarea|select)$/i.test(el?.tagName || '') && !['submit', 'button', 'reset', 'image'].includes(String(el.type || '').toLowerCase());
 
 /** What the server needs to find a clicked element in the code. */
 export function describeElement(el) {
@@ -43,7 +47,8 @@ export function describeElement(el) {
   return {
     near: [...new Set(near.filter((s) => s && s.length <= 80))].slice(0, 6),
     tag: target.tagName?.toLowerCase(),
-    text: (target.innerText || target.textContent || target.value || '').replace(/\s+/g, ' ').trim().slice(0, 200) || undefined,
+    // A field's value is what the user typed: never sent. Button-like inputs keep their value (it is their label).
+    text: (isTypedField(target) ? '' : (target.innerText || target.textContent || target.value || '')).replace(/\s+/g, ' ').trim().slice(0, 200) || undefined,
     id: target.id || undefined,
     testId: attr('data-testid') || attr('data-test') || attr('data-cy'),
     ariaLabel: attr('aria-label'),
@@ -155,7 +160,9 @@ class ExplainWidget extends HTMLElement {
       sessionStorage.setItem(CHAT_KEY, JSON.stringify({ open: !this.$('panel').hidden, msgs: this.msgs.slice(-30), quiz: this.quiz, mode: this.mode, lastAnswerId: this.lastAnswerId }));
     } catch {}
   }
+  disconnectedCallback() { this.recorder?.cancel(); }
   #toggle(open = this.$('panel').hidden) {
+    if (!open) this.recorder?.cancel();
     this.$('panel').hidden = !open;
     this.$('fab').setAttribute('aria-expanded', String(!!open));
     if (open) this.$('input').focus();
@@ -286,6 +293,7 @@ class ExplainWidget extends HTMLElement {
       d.append(ul);
       box.append(d);
     }
+    for (const r of ev.runtime || []) box.append(el('div', 'evidence-row evidence-runtime', `⏺ ${r}`));
     if (ev.gaps?.length) {
       const d = el('details');
       d.append(el('summary', null, `Not found or uncertain (${ev.gaps.length})`));
@@ -410,6 +418,8 @@ class ExplainWidget extends HTMLElement {
   /** Dev lens buttons: ask about the picked element (or the page) through one lens. */
   async #runLens(lens) {
     if (lens === 'quiz') return this.send('quiz me');
+    if (lens === 'record') return this.#recordClick();
+    if (lens === 'screen') return this.#mapScreen();
     if (lens === 'overview') {
       this.#say('user', 'Give me the architecture overview.');
       try {
@@ -422,6 +432,48 @@ class ExplainWidget extends HTMLElement {
     const q = { explain: `Explain ${subject}.`, what: `What does ${subject} do?`, how: `How does ${subject} work, step by step?`, why: `Why is ${subject} built this way?`, design: `What are the design and engineering decisions behind ${subject}?`, improve: `How could ${subject} be made better?`, flow: `Trace the full flow of ${subject}, end to end.`, bugs: `Find bugs in ${subject} and the code it runs.` }[lens];
     this.lens = lens;
     return this.send(q);
+  }
+
+  // ---------- runtime screen intelligence (developer mode) ----------
+  #runtimeReady() {
+    if (!this.server || this.mode !== 'dev') return 'Switch to Dev mode first.';
+    if (!this.config?.devUnlocked) return 'Recording needs developer access (a valid developer token, or this server in local open mode).';
+    if (!this.config?.knowledge) return 'This server has no knowledge graph yet. Run: explain index';
+    return null;
+  }
+  async #post(route, body) {
+    const res = await fetch(`${this.server}/${route}`, { method: 'POST', headers: this.#headers(), body: JSON.stringify(body) });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+    return data;
+  }
+  /** One real click, observed: the requests the app makes in the next 3 seconds, matched to routes. */
+  async #recordClick() {
+    const why = this.#runtimeReady();
+    if (why) return this.#say('bot', why);
+    const server = new URL(this.server, location.href).href;
+    this.recorder ||= createRecorder({ win: window, exclude: (url) => { try { return new URL(url, location.href).href.startsWith(server); } catch { return false; } } });
+    this.#say('bot', 'Recording: click the element in the app as a user would. It will really run. I watch only the requests it makes in the next 3 seconds (method, path, status; never data). Esc cancels.');
+    const result = await this.recorder.record({ ignore: this, windowMs: 3000 });
+    if (!result) return this.#say('bot', 'Recording cancelled.');
+    this.selected = result.target;
+    this.#showTarget();
+    try {
+      const data = await this.#post('observe', { element: describeElement(result.target), page: this.#page(), requests: result.requests });
+      this.#say('bot', data.text);
+    } catch (e) { this.#say('err', String(e.message || e)); }
+  }
+  /** Every interactive element on this screen, checked against the code index. No AI involved. */
+  async #mapScreen() {
+    const why = this.#runtimeReady();
+    if (why) return this.#say('bot', why);
+    this.#say('user', 'Map this screen.');
+    this.#thinking(true);
+    try {
+      const elements = collectScreen(document, { exclude: this, describe: describeElement });
+      const data = await this.#post('screen', { elements, page: this.#page() });
+      this.#say('bot', data.text);
+    } catch (e) { this.#say('err', String(e.message || e)); } finally { this.#thinking(false); }
   }
 
   // ---------- "explain it back" quiz ----------
@@ -540,6 +592,7 @@ function compactEvidence(ev) {
     confidence: ev.confidence ? { level: ev.confidence.level } : null,
     citations: ev.citations ? { status: ev.citations.status, valid: ev.citations.valid, total: (ev.citations.valid || 0) + (ev.citations.outside || 0) + (ev.citations.invalid || 0), list: (ev.citations.list || []).filter((c) => c.status !== 'valid').slice(0, 8) } : null,
     coverage: ev.coverage ? { stages: (ev.coverage.stages || []).map((s) => ({ label: s.label, status: s.status, note: s.note || '' })) } : null,
-    gaps: (ev.gaps || []).map((g) => (typeof g === 'string' ? g : g.text)).filter(Boolean).slice(0, 10),
+    gaps: (ev.gaps || []).filter((g) => g?.type !== 'runtime').map((g) => (typeof g === 'string' ? g : g.text)).filter(Boolean).slice(0, 10),
+    runtime: (ev.gaps || []).filter((g) => g?.type === 'runtime').map((g) => g.text).slice(0, 5),
   };
 }

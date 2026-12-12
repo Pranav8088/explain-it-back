@@ -3,17 +3,18 @@ import http from 'node:http';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { createStaticHandler } from '../server/static-files.js';
-import { INDEX_VERSION, buildIndex, skipPath } from '../src/indexer/build.js';
+import { INDEX_VERSION, buildIndex, isConfirmed, skipPath } from '../src/indexer/build.js';
 import { findGraph, mergeGraphFile, runGraphify } from '../src/indexer/graphify.js';
-import { retrieveForDev, overviewContext } from '../src/retrieve.js';
+import { retrieveForDev, overviewContext, unconfirmedLabel } from '../src/retrieve.js';
 import { LENSES, devSystemPrompt, overviewSystemPrompt } from '../src/prompts.js';
 import { ask } from '../src/llm.js';
-import { createExplainHandler, llmFromEnv } from '../server/explain-server.js';
+import { createExplainHandler, llmFromEnv, llmProblem } from '../server/explain-server.js';
 import { execFileSync as run } from 'node:child_process';
 import { existsSync, statSync } from 'node:fs';
 import { languageFor } from '../src/indexer/languages.js';
 import { extractSymbols } from '../src/indexer/extract.js';
 import { redact, redactDiff, redactPrompt } from '../src/redact.js';
+import { checkCitations } from '../src/citations.js';
 import { escapeAttr, escapeTags } from '../src/escape.js';
 import { formatSignals, scanSignals } from '../src/signals.js';
 import { KnowledgeEngine, contextProfile, hasKnowledge, openKnowledge } from '../src/knowledge/index.js';
@@ -66,6 +67,8 @@ export function loadIndex(path = DEFAULT_INDEX) {
 function llmOrThrow() {
   const llm = llmFromEnv();
   if (!llm || (!llm.apiKey && !llm.baseUrl)) throw new Error('Set ANTHROPIC_API_KEY, OPENAI_API_KEY or OPENAI_BASE_URL (or use --dry-run to see the prompt).');
+  const problem = llmProblem(llm);
+  if (problem) throw new Error(problem);
   return llm;
 }
 
@@ -96,7 +99,18 @@ export async function cmdAsk({ question, indexPath, lens = 'explain', dryRun, mo
   if (dryRun) return redact(`SYSTEM:\n${system}\n\nUSER:\n${question}`); // exactly what ask() would send
   const llm = llmOrThrow();
   const text = await ask({ ...llm, model: model || llm.model, system, messages: [{ role: 'user', content: question }], maxTokens: 1800 });
-  return text + (r.sources.length ? '\n\nSources:\n' + r.sources.map((s) => `  ${s.file}:${s.line}  ${s.name || ''}`).join('\n') : '');
+  return text + formatChecked(r.sources, checkCitations(index, r.shown, text));
+}
+
+/** What the answer was built from, then what it cites, checked: never print an unchecked location as a source. */
+function formatChecked(sources, checked) {
+  let out = sources.length ? '\n\nSources (the code the answer was built from):\n' + sources.map((s) => `  ${s.file}:${s.line}  ${s.name || ''}`).join('\n') : '';
+  if (checked.total) {
+    out += `\n\nCitations in the answer: ${checked.valid} of ${checked.total} point at the code shown.`;
+    const bad = checked.list.filter((c) => c.status !== 'valid');
+    if (bad.length) out += '\n' + bad.map((c) => `  ! ${c.text}  ${c.status === 'invalid' ? 'does not exist in the repo' : 'real code, but not what the answer was based on'}`).join('\n');
+  }
+  return out;
 }
 
 export async function cmdOverview({ indexPath, dryRun, model }) {
@@ -142,7 +156,7 @@ export function cmdServe({ indexPath, port = 4500, host = '127.0.0.1', dev, devT
       log(`  widget:   <explain-widget server="http://${host}:${server.address().port}/explain"></explain-widget>`);
       log(`            <script type="module" src="http://${host}:${server.address().port}/explain/widget/explain-widget.js"></script>`);
       log(`  index:    ${indexPath}`);
-      log(`  AI:       ${llm ? `${llm.provider} ${llm.model}${llm.baseUrl ? ` @ ${llm.baseUrl}` : ''}` : 'NOT CONFIGURED (set ANTHROPIC_API_KEY, OPENAI_API_KEY or OPENAI_BASE_URL)'}`);
+      log(`  AI:       ${!llm ? 'NOT CONFIGURED (set ANTHROPIC_API_KEY, OPENAI_API_KEY or OPENAI_BASE_URL)' : llmProblem(llm) ? `NOT USABLE: ${llmProblem(llm)}` : `${llm.provider} ${llm.model}${llm.baseUrl ? ` @ ${llm.baseUrl}` : ''}`}`);
       log(`  dev mode: ${mode}${mode === 'open' ? ' (only for requests from this computer to localhost; use a dev token to share it)' : ''}`);
       ok(server);
     });
@@ -260,7 +274,7 @@ function bugPass(root, files, { index, only, diffSections, budget }) {
   if (index && fc.names.length) {
     const byId = new Map(index.symbols.map((s) => [s.id, s]));
     const wanted = new Set(index.symbols.filter((s) => fc.names.includes(s.name)).map((s) => s.id));
-    const callers = index.calls.filter(([, b]) => wanted.has(b)).map(([a, b]) => `${byId.get(a)?.name} (${byId.get(a)?.file}:${byId.get(a)?.line}) calls ${byId.get(b)?.name}`);
+    const callers = index.calls.filter(([, b]) => wanted.has(b)).map(([a, b, via]) => `${byId.get(a)?.name} (${byId.get(a)?.file}:${byId.get(a)?.line}) ${isConfirmed(via) ? 'calls' : 'may call'} ${byId.get(b)?.name}${isConfirmed(via) ? '' : ` [unconfirmed: ${unconfirmedLabel(via)}]`}`);
     if (callers.length) parts.push(`<callers_of_changed_code>\n${escapeTags([...new Set(callers)].slice(0, 30).join('\n'))}\n</callers_of_changed_code>`);
   }
   const sig = formatSignals(scanSignals(fc.chunks, { onlyLines: only }));
@@ -475,11 +489,12 @@ export async function cmdDoctor({ dir = '.', indexPath, ping = false, log = cons
 
   const llm = llmFromEnv();
   if (!llm) bad('No AI provider configured', 'set ANTHROPIC_API_KEY, OPENAI_API_KEY, or OPENAI_BASE_URL (e.g. Ollama http://localhost:11434/v1)');
+  else if (llmProblem(llm)) bad(`AI provider settings do not work: ${llmProblem(llm)}`, 'set the matching key, or remove EXPLAIN_PROVIDER to pick the provider from the keys you have');
   else {
     ok(`AI provider: ${llm.provider} ${llm.model}${llm.baseUrl ? ` @ ${llm.baseUrl}` : ''}`);
     if (ping) {
       try {
-        const r = await ask({ ...llm, system: 'Reply with the single word OK.', messages: [{ role: 'user', content: 'ping' }], maxTokens: 5 });
+        const r = await ask({ ...llm, system: 'Reply with the single word OK.', messages: [{ role: 'user', content: 'ping' }], maxTokens: 16 });
         ok(`AI answered: ${String(r).trim().slice(0, 20)}`);
       } catch (e) { bad(`AI call failed: ${e.message}`, 'check the key, the model name (EXPLAIN_MODEL) and network access'); }
     }

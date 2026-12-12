@@ -23,7 +23,7 @@
   },
   "scripts": {
     "test": "node --test test/unit/*.test.mjs",
-    "test:e2e": "node test/e2e/widget.e2e.mjs && node test/e2e/devmode.e2e.mjs && node test/e2e/knowledge.e2e.mjs",
+    "test:e2e": "node test/e2e/widget.e2e.mjs && node test/e2e/devmode.e2e.mjs && node test/e2e/knowledge.e2e.mjs && node test/e2e/runtime.e2e.mjs",
     "eval": "node test/eval/knowledge.eval.mjs",
     "demo": "node demo/shop/run.mjs",
     "demo:page-only": "node test/e2e/serve.mjs",

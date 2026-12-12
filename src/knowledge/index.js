@@ -18,6 +18,7 @@ import { sqliteAvailable, unavailableReason } from './sqlite.js';
 import { CodeStore, MemoryStore } from './store.js';
 import { confidence, validateAnswer } from './validate.js';
 import { createFlatVectorStore } from './vectors.js';
+import { observationsFor, observe, screenMap } from './runtime.js';
 
 export { analyzeQuestion, detectMeta, formatEvidence, validateAnswer, confidence };
 export const KNOWLEDGE_FILE = 'knowledge.db';
@@ -59,7 +60,8 @@ export class KnowledgeEngine {
 
   retrieve({ question, element, pageUrl, lens, budgetTokens = 8000, usePrior = true } = {}) {
     const priorAnswers = usePrior && this.memory ? this.memory.similarVerified(question || '', { lens, element }) : [];
-    return retrieveEvidence({ code: this.code, vectors: this.vectors, embedder: this.queryEmbedder }, { question, element, pageUrl, lens, budgetTokens, priorAnswers });
+    const observations = element ? observationsFor(this, element) : [];
+    return retrieveEvidence({ code: this.code, vectors: this.vectors, embedder: this.queryEmbedder }, { question, element, pageUrl, lens, budgetTokens, priorAnswers, observations });
   }
 
   prompt(pkg, { style = 'full' } = {}) {
@@ -116,6 +118,10 @@ export class KnowledgeEngine {
     };
   }
 
+  /** Stores a recorded click (requests the running app made), matched to routes. */
+  observe(o) { return observe(this, o); }
+  /** Every interactive element of a screen against the code graph. */
+  screenMap(o) { return screenMap(this, o); }
   feedback(answerId, verdict, o) { if (!this.memory) throw new Error('Question memory is off.'); return this.memory.feedback(Number(answerId), verdict, o); }
   report(kind, o) { return report(this, kind, o); }
   status() { return statusReport(this); }

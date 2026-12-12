@@ -45,7 +45,7 @@ npm install --save-dev explain-it-back && npx explain-it-back init
 
 When something is off, `npx explain doctor` tells you what's wrong and how to fix it: a stale index, a missing key, a bad model name (`--ping` tests the AI for real).
 
-Zero runtime dependencies, about 65 kB.
+Zero runtime dependencies, about 160 kB.
 
 ## Add it to your app (what `init` sets up)
 
@@ -121,6 +121,34 @@ How it works:
 4. Large change sets are split across several AI calls automatically (`--passes`). Anything still left over is listed, never silently skipped.
 
 It's also in the widget: in Dev mode, pick an element and click **Find bugs** to check the whole code path behind it.
+
+## Knowledge graph: answers from evidence, not guesses (Node 22.5+)
+
+`explain index` also builds `.explain/knowledge.db`, a persistent map of your code, using the SQLite built into Node (no extra dependencies, works offline, no API key needed).
+
+- **Every relationship says how it is known:** read from the code, proven by imports, matched by a framework rule, guessed from a name (shown as *inferred*), or unresolved. When two functions share a name and nothing proves which one is called, both are listed; one is never picked silently.
+- **Incremental:** after the first build only changed, added, deleted or renamed files are reprocessed, and unchanged code is never re-embedded. An interrupted build publishes nothing. `--full` rebuilds, `--watch` keeps it updated.
+- **Flow coverage:** for "what happens when…" questions each stage (UI → handler → API call → route → middleware → service → database → response) is reported as verified, inferred, missing or not applicable.
+- **Answers are checked:** citations the AI gives are validated against the evidence, and invented file/line references are flagged and never listed as sources. Confidence is computed, not self-reported.
+- **Question memory:** answers are pinned to the exact code they used. You can promote a correct one (`explain knowledge verify <id>` or 👍 in the widget); it is then reused without an AI call until that code changes, and becomes *stale* after.
+- **Small models:** local models get a compact, token-budgeted evidence package (about 3,000 tokens; set `EXPLAIN_CONTEXT_TOKENS`). Anything left out is listed.
+
+```bash
+explain knowledge status       # what is indexed, and how each relationship is known
+explain knowledge gaps [id]    # what was not found for an answer
+explain knowledge uncertain    # ambiguous, unresolved and inferred relationships
+explain knowledge unindexed    # files that were not indexed, and why
+explain knowledge stale        # answers whose code changed since
+```
+
+Embeddings are local by default; `EXPLAIN_EMBEDDINGS=ollama` or `openai` (with `EXPLAIN_EMBED_BASE_URL`, `EXPLAIN_EMBED_MODEL`) switches to a neural model. On Node 20 everything works with the JSON index. Design: [docs/architecture/knowledge-engine.md](docs/architecture/knowledge-engine.md); measurements: [docs/architecture/knowledge-engine-eval.md](docs/architecture/knowledge-engine-eval.md) (`npm run eval`).
+
+## Runtime screen intelligence (developer mode)
+
+Two lenses in the widget connect what is on screen to what the running app really does. No screenshots, no AI call:
+
+- **⏺ Record a click:** click any element as a user would. For the next 3 seconds the widget records the requests the app makes (method, path, status and timing only, never request data, headers, query strings or typed values; ids, tokens and emails in paths are masked) and matches them to routes in the code. Recordings *corroborate* links found in the code. They never mark anything verified on their own, because a browser can be made to report anything.
+- **🗺 Map this screen:** lists every interactive element: connected to code (with its handler and API route), seen only in a recording, in the code but with no handler found, or not found in the code index.
 
 ## graphify: a more precise code map (optional, recommended)
 

@@ -3,7 +3,7 @@
 //   memory.db     questions, answers and the evidence they were based on. Not derived: migrated, never dropped.
 
 export const CODE_SCHEMA_VERSION = 1;
-export const MEMORY_SCHEMA_VERSION = 1;
+export const MEMORY_SCHEMA_VERSION = 2;
 
 export const CODE_SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
@@ -69,6 +69,12 @@ CREATE INDEX IF NOT EXISTS answer_evidence_entity ON answer_evidence (entity_id)
 CREATE TABLE IF NOT EXISTS question_concepts (question_id INTEGER NOT NULL, concept TEXT NOT NULL, entity_id TEXT);
 CREATE INDEX IF NOT EXISTS question_concepts_q ON question_concepts (question_id);
 CREATE TABLE IF NOT EXISTS question_vectors (question_id INTEGER PRIMARY KEY, model TEXT, vec BLOB);
+-- v2: runtime evidence. What a real click did: method, sanitized path, status, timing. Never bodies, headers,
+-- query strings or input values.
+CREATE TABLE IF NOT EXISTS observations (
+  id INTEGER PRIMARY KEY, repo_id TEXT, generation INTEGER, element_key TEXT NOT NULL, element TEXT, page TEXT,
+  method TEXT, path TEXT, host TEXT, status INTEGER, ms INTEGER, route_id TEXT, match TEXT, observed_at TEXT);
+CREATE INDEX IF NOT EXISTS observations_element ON observations (element_key, repo_id);
 `;
 
 /** Creates or upgrades the code store. Derived data, so an incompatible version is simply rebuilt. */
@@ -94,6 +100,6 @@ export function migrateMemory(db) {
   const v = Number(db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get()?.value || 0);
   if (v > MEMORY_SCHEMA_VERSION) throw new Error(`memory.db was written by a newer explain-it-back (schema ${v}); upgrade the package.`);
   db.exec(MEMORY_SCHEMA);
-  // Future migrations: if (v < 2) { ... }
+  // v1 -> v2: the observations table (created above by IF NOT EXISTS); nothing to move.
   db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?)").run(String(MEMORY_SCHEMA_VERSION));
 }

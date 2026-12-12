@@ -79,3 +79,22 @@ test('with a token server, feedback needs the token; user mode never touches the
     assert.doesNotMatch(calls[0], /<evidence_package|createSubscription/);
   } finally { server.close(); }
 });
+
+test('observe and screen are developer-only, re-validate input, and work without an AI provider', { skip }, async () => {
+  const { server, url } = await startDemo({ port: 0, askFn: async () => 'x' });
+  try {
+    for (const route of ['observe', 'screen']) {
+      const r = await post(url, route, { element: { id: 'add-to-cart' }, elements: [], requests: [] }, { host: 'evil.example:80', origin: 'http://evil.example' });
+      assert.equal(r.status, 403, `${route} must be developer-only`);
+    }
+    const o = await post(url, 'observe', { element: { id: 'add-to-cart', text: 'Add to cart' }, requests: [{ method: 'POST', path: '/api/cart/kb-1?secret=1', status: 200, ms: 5 }, { method: 'TRACE', path: '/x' }] });
+    assert.equal(o.status, 200);
+    assert.equal(o.body.observed.length, 1, 'invalid methods are dropped server-side');
+    assert.equal(o.body.observed[0].path, '/api/cart/kb-1', 'query strings are dropped server-side');
+    assert.equal(o.body.observed[0].route.name, 'POST /api/cart/:sku');
+    const s = await post(url, 'screen', { elements: [{ tag: 'button', id: 'sub', text: 'Subscribe' }, { tag: 'button', text: 'Nope' }] });
+    assert.equal(s.body.counts.connected, 1);
+    assert.equal(s.body.counts.not_found, 1);
+    assert.equal((await post(url, 'observe', { requests: [] })).status, 400);
+  } finally { server.close(); }
+});

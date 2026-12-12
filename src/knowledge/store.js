@@ -320,7 +320,7 @@ export class MemoryStore {
       this.q('UPDATE questions SET last_asked_at = ?, times_asked = times_asked + 1, text = ? WHERE id = ?').run(t, q.text, found.id);
       return found.id;
     }
-    return Number(this.q('INSERT INTO questions (key, text, normalized, intent, lens, element_key, repo_id, created_at, last_asked_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(q.key, q.text, q.normalized, q.intent, q.lens, q.elementKey || null, q.repoId || null, t, t).lastInsertRowid);
+    return Number(this.q('INSERT INTO questions (key, text, normalized, intent, lens, element_key, repo_id, created_at, last_asked_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)').run(q.key, q.text, q.normalized, q.intent ?? null, q.lens ?? null, q.elementKey || null, q.repoId || null, t, t).lastInsertRowid);
   }
   question(id) { return this.q('SELECT * FROM questions WHERE id = ?').get(id) || null; }
   questionByKey(key) { return this.q('SELECT * FROM questions WHERE key = ?').get(key) || null; }
@@ -357,6 +357,20 @@ export class MemoryStore {
   setStatus(id, status, { reason = null, by = null } = {}) {
     if (status === 'verified') this.q('UPDATE answers SET status = ?, verified_at = ?, verified_by = ?, stale_reason = NULL WHERE id = ?').run(status, now(), by, id);
     else this.q('UPDATE answers SET status = ?, stale_reason = ? WHERE id = ?').run(status, reason, id);
+  }
+  /** Runtime evidence for one element; only the newest `keep` rows per element are kept. */
+  addObservations({ repoId, generation, elementKey, element, page, rows, keep = 50 }) {
+    const t = now();
+    this.transaction(() => {
+      const ins = this.q('INSERT INTO observations (repo_id, generation, element_key, element, page, method, path, host, status, ms, route_id, match, observed_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)');
+      const el = json({ id: element.id, testId: element.testId, text: element.text, ariaLabel: element.ariaLabel, tag: element.tag });
+      // A click that made no request is recorded too (as a row without a method), so "nothing happened" is evidence.
+      for (const r of rows.length ? rows : [{}]) ins.run(repoId || null, generation ?? null, elementKey, el, page || null, r.method || null, r.path || null, r.host || null, r.status ?? null, r.ms ?? null, r.route?.id || null, r.match || null, t);
+      this.q('DELETE FROM observations WHERE element_key = ? AND id NOT IN (SELECT id FROM observations WHERE element_key = ? ORDER BY id DESC LIMIT ?)').run(elementKey, elementKey, keep);
+    });
+  }
+  observationsFor(elementKey, repoId, limit = 20) {
+    return this.q('SELECT * FROM observations WHERE element_key = ? AND (repo_id = ? OR ? IS NULL) AND method IS NOT NULL ORDER BY id DESC LIMIT ?').all(elementKey, repoId ?? null, repoId ?? null, limit);
   }
   counts() {
     const byStatus = Object.fromEntries(this.q('SELECT status, COUNT(*) AS n FROM answers GROUP BY status').all().map((r) => [r.status, r.n]));

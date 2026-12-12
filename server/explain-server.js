@@ -14,6 +14,7 @@ import { retrieveForDev, retrieveForUser, overviewContext } from '../src/retriev
 import { LENSES, devSystemPrompt, overviewSystemPrompt, userSystemPrompt } from '../src/prompts.js';
 import { QUIZ_RULES } from '../src/quiz.js';
 import { redactPrompt } from '../src/redact.js';
+import { checkCitations } from '../src/citations.js';
 import { KnowledgeEngine, contextProfile, hasKnowledge, openKnowledge } from '../src/knowledge/index.js';
 
 const PKG = fileURLToPath(new URL('../', import.meta.url));
@@ -27,12 +28,16 @@ const STATIC = {
   'src/markdown.js': 'src/markdown.js',
   'src/redact.js': 'src/redact.js',
   'src/escape.js': 'src/escape.js',
+  'src/sanitize-path.js': 'src/sanitize-path.js',
+  'widget/runtime.js': 'widget/runtime.js',
   'widget/explain-widget.css': 'widget/explain-widget.css',
 };
 const STATIC_TYPES = { '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8' };
 const MAX_BODY = 200_000;
 const MAX_TRACKED_CLIENTS = 10_000;
-const ROUTE_METHODS = { config: ['GET', 'HEAD'], ask: ['POST'], overview: ['POST'], feedback: ['POST'], knowledge: ['POST'] };
+const ROUTE_METHODS = { config: ['GET', 'HEAD'], ask: ['POST'], overview: ['POST'], feedback: ['POST'], knowledge: ['POST'], observe: ['POST'], screen: ['POST'] };
+// Developer-only routes that read or write the knowledge graph and need no AI provider.
+const KNOWLEDGE_ROUTES = new Set(['feedback', 'knowledge', 'observe', 'screen']);
 // Lenses answered by the knowledge engine when there is one. Quiz and bug hunting keep their own context.
 const ENGINE_LENSES = new Set(['explain', 'what', 'how', 'why', 'design', 'improve', 'flow']);
 const REPORTS = new Set(['status', 'missing', 'uncertain', 'unindexed', 'unexplained', 'stale']);
@@ -104,12 +109,28 @@ function createLimiter(maxClients, limit) {
 export function llmFromEnv(env = process.env) {
   const provider = env.EXPLAIN_PROVIDER || (env.ANTHROPIC_API_KEY ? 'anthropic' : env.OPENAI_API_KEY || env.OPENAI_BASE_URL || env.EXPLAIN_BASE_URL ? 'openai' : null);
   if (!provider) return null;
+  const timeoutMs = Number(env.EXPLAIN_TIMEOUT_MS);
   return {
     provider,
     apiKey: provider === 'openai' ? env.OPENAI_API_KEY : env.ANTHROPIC_API_KEY,
     baseUrl: env.EXPLAIN_BASE_URL || env.OPENAI_BASE_URL,
     model: env.EXPLAIN_MODEL || defaultModel(provider),
+    ...(timeoutMs > 0 ? { timeoutMs } : {}),
   };
+}
+
+/** What is wrong with these provider settings, in words, or null if they can work. */
+export function llmProblem(llm) {
+  if (!llm) return 'No AI provider configured (set ANTHROPIC_API_KEY, OPENAI_API_KEY or OPENAI_BASE_URL).';
+  if (llm.provider !== 'anthropic' && llm.provider !== 'openai') return `EXPLAIN_PROVIDER must be "anthropic" or "openai" (got "${llm.provider}").`;
+  if (llm.provider === 'anthropic' && !llm.apiKey) return 'The provider is Anthropic but ANTHROPIC_API_KEY is not set.';
+  if (llm.provider === 'openai' && !llm.apiKey && !llm.baseUrl) return 'The provider is OpenAI but neither OPENAI_API_KEY nor OPENAI_BASE_URL is set.';
+  if (llm.baseUrl) {
+    try {
+      if (!/^https?:$/.test(new URL(llm.baseUrl).protocol)) return `The base URL must start with http:// or https:// (got "${llm.baseUrl}").`;
+    } catch { return `The base URL is not a valid URL: "${llm.baseUrl}".`; }
+  }
+  return null;
 }
 
 const sameSecret = (a, b) => {
@@ -187,7 +208,9 @@ export function createExplainHandler(o = {}) {
   const base = (o.basePath || '/explain').replace(/\/+$/, '');
   const dev = o.dev || (o.devToken ? 'token' : 'off');
   const llm = 'llm' in o ? o.llm : llmFromEnv(); // pass llm: null to run with no AI
-  const askFn = o.askFn || (llm && (({ system, messages, maxTokens }) => ask({ ...llm, system, messages, maxTokens })));
+  // A half-configured provider (e.g. EXPLAIN_PROVIDER=anthropic with only an OpenAI key) is "no AI", with the reason.
+  const aiProblem = !o.askFn && llm ? llmProblem(llm) : null;
+  const askFn = o.askFn || (llm && !aiProblem && (({ system, messages, maxTokens, signal }) => ask({ ...llm, system, messages, maxTokens, signal })));
   const perMinute = o.perMinute ?? 30;
   const authLimit = o.authFailuresPerMinute ?? 10;
   const maxClients = o.maxTrackedClients ?? MAX_TRACKED_CLIENTS;
@@ -250,12 +273,20 @@ export function createExplainHandler(o = {}) {
       ? 'Developer mode on this server only answers requests from this computer, addressed to localhost (no proxies, no other sites).'
       : 'Developer mode needs a valid developer token (⚙ settings).');
   // Every model call goes through here, so a custom askFn (gateway, test double) also only ever sees redacted text.
-  const callModel = async (args) => {
-    try {
-      return await askFn(redactPrompt(args));
-    } catch (e) {
-      throw Object.assign(httpError(502, `The AI request failed: ${e.message}`), { cause: e });
-    }
+  // One caller per request: if the browser goes away, its model call is cancelled instead of running (and billing)
+  // to the end for nobody.
+  const modelCaller = (res) => {
+    const ctrl = new AbortController();
+    res.once('close', () => { if (!res.writableEnded) ctrl.abort(); });
+    return async (args) => {
+      try {
+        return await askFn({ ...redactPrompt(args), signal: ctrl.signal });
+      } catch (e) {
+        if (ctrl.signal.aborted || e?.code === 'cancelled') throw Object.assign(httpError(499, 'The request was cancelled.'), { cause: e });
+        if (e?.code === 'timeout') throw Object.assign(httpError(504, `The AI request timed out: ${e.message}`), { cause: e });
+        throw Object.assign(httpError(502, `The AI request failed: ${e.message}`), { cause: e });
+      }
+    };
   };
 
   return async function handle(req, res) {
@@ -273,6 +304,7 @@ export function createExplainHandler(o = {}) {
     const route = pathname.slice(base.length + 1);
     try {
       const key = clientKey(req);
+      const callModel = modelCaller(res);
       const allowed = own(STATIC, route) ? ['GET', 'HEAD'] : own(ROUTE_METHODS, route) ? ROUTE_METHODS[route] : null;
       if (!allowed) { send(res, 404, { error: 'Not found.' }, corsHeaders); return true; }
       if (req.method === 'OPTIONS') { res.writeHead(204, { ...corsHeaders, allow: [...allowed, 'OPTIONS'].join(', ') }).end(); return true; }
@@ -292,19 +324,37 @@ export function createExplainHandler(o = {}) {
       }
       if (perMinute && requests.hit(key) > perMinute) { send(res, 429, { error: 'Too many questions in a minute. Wait a moment and try again.' }, corsHeaders); return true; }
       // Gap reports and verification are deterministic: they work without any AI provider.
-      if (!askFn && route !== 'feedback' && route !== 'knowledge') { send(res, 503, { error: 'The assistant has no AI provider configured on the server (set ANTHROPIC_API_KEY, OPENAI_API_KEY or OPENAI_BASE_URL).' }, corsHeaders); return true; }
+      if (!askFn && !KNOWLEDGE_ROUTES.has(route)) { send(res, 503, { error: aiProblem ? `The assistant's AI provider is misconfigured on the server: ${aiProblem}` : 'The assistant has no AI provider configured on the server (set ANTHROPIC_API_KEY, OPENAI_API_KEY or OPENAI_BASE_URL).' }, corsHeaders); return true; }
 
       const body = await readBody(req);
       // overview, feedback and knowledge reports are developer-only, whatever the body says.
-      const mode = route === 'overview' || route === 'feedback' || route === 'knowledge' ? 'dev' : body.mode === 'dev' ? 'dev' : 'user';
+      const mode = route === 'overview' || KNOWLEDGE_ROUTES.has(route) ? 'dev' : body.mode === 'dev' ? 'dev' : 'user';
       if (mode === 'dev' && !checkDev(req, key)) { send(res, 403, { error: devRefusal() }, corsHeaders); return true; }
       const ix = getIndex();
       const page = cleanPage(body.page);
 
       // Developer-only: confirm/reject an answer (promotion to verified knowledge), and deterministic gap reports.
-      if (route === 'feedback' || route === 'knowledge') {
+      if (KNOWLEDGE_ROUTES.has(route)) {
         const kg = getEngine();
         if (!kg) throw httpError(404, 'This server has no knowledge graph. Run: explain index');
+        // Runtime Screen Intelligence. Everything from the browser is re-validated; recordings corroborate, never confirm.
+        if (route === 'observe') {
+          const element = cleanElement(body.element);
+          if (!element) throw httpError(400, 'Send {element, requests: [{method, path, host?, status, ms}]}.');
+          const r = kg.observe({ element, page: cleanPage(body.page), requests: Array.isArray(body.requests) ? body.requests.slice(0, 20) : [] });
+          send(res, 200, { text: r.text, observed: r.observed }, corsHeaders);
+          return true;
+        }
+        if (route === 'screen') {
+          const elements = (Array.isArray(body.elements) ? body.elements.slice(0, 200) : []).map((e) => {
+            const c = cleanElement(e);
+            if (!c) return null;
+            return { ...c, role: str(e.role, 30), type: str(e.type, 20), form: e.form && typeof e.form === 'object' ? { id: str(e.form.id, 100), ariaLabel: str(e.form.ariaLabel, 200), name: str(e.form.name, 100) } : undefined };
+          }).filter(Boolean);
+          const r = kg.screenMap({ elements, page: cleanPage(body.page) });
+          send(res, 200, { text: r.text, counts: r.counts, rows: r.rows }, corsHeaders);
+          return true;
+        }
         if (route === 'feedback') {
           const verdict = body.verdict === 'confirm' || body.verdict === 'reject' ? body.verdict : null;
           if (!verdict || !Number.isInteger(Number(body.answerId))) throw httpError(400, 'Send {answerId, verdict: "confirm" | "reject"}.');
@@ -345,18 +395,24 @@ export function createExplainHandler(o = {}) {
 
       let system;
       let sources = [];
+      let shown = null;
       if (mode === 'dev') {
         if (!ix) throw httpError(503, 'No code index. Run: explain index');
         if (!ix.includeSource) throw httpError(400, 'This index was built with --no-source, so it can only answer user-mode questions.');
         const r = retrieveForDev(ix, { question, element, pageUrl: page?.url, signals: lens === 'bugs' });
         system = devSystemPrompt({ context: r.context, page, lens });
         sources = r.sources;
+        shown = r.shown;
       } else {
         const r = ix ? retrieveForUser(ix, { question, element }) : { context: '' };
         system = userSystemPrompt({ context: r.context, page }) + (body.lens === 'quiz' ? `\n\n${QUIZ_RULES}` : '');
       }
       const text = await callModel({ system, messages, maxTokens: mode === 'dev' ? 1800 : 800 });
-      send(res, 200, { text, sources, mode, lens: mode === 'dev' ? lens : undefined }, corsHeaders);
+      if (!shown) { send(res, 200, { text, sources, mode, lens: mode === 'dev' ? lens : undefined }, corsHeaders); return true; }
+      // Developer answers cite code: every path:line is checked against the index, never taken on trust.
+      const checked = checkCitations(ix, shown, text);
+      const citations = checked.list.map((c) => ({ ref: c.text, file: c.file, line: c.line, status: c.status, reason: c.reason }));
+      send(res, 200, { text, sources, mode, lens, citations, evidence: { citations: checked } }, corsHeaders);
       return true;
     } catch (e) {
       // Expected failures carry a status and a message meant for the user. Anything else is a bug in this server:
