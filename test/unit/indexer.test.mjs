@@ -219,3 +219,25 @@ test('real-world shapes: router prefix, generated client, multi-line signature, 
   assert.ok(order.includes('EditItem') && !order.includes('AddUser'), `the Save inside "Edit Item" is chosen: ${order}`);
   assert.ok(order.includes('ItemsService.updateItem') && order.includes('update_item'), `TypeScript -> Python chain: ${order}`);
 });
+
+// Real Express code names its routers (authRouter, userRoutes, v1 = express.Router()); client calls must stay client calls.
+test('named routers are routes; HTTP clients with similar names are not', () => {
+  const ix = buildIndex(repo({
+    'server/routes/auth.js': "import { Router } from 'express';\nimport { loginController } from '../controllers/auth.js';\nimport { rateLimit } from '../middleware.js';\nexport const authRouter = Router();\nauthRouter.post('/login', rateLimit, loginController);\n",
+    'server/controllers/auth.js': 'export async function loginController(req, res) {\n  res.json({ ok: true });\n}\n',
+    'server/middleware.js': 'export function rateLimit(req, res, next) {\n  next();\n}\n',
+    'server/routes/users.js': "const express = require('express');\nconst { getUser, updateUser, protect } = require('../controllers/users');\nconst userRoutes = express.Router();\nuserRoutes.route('/:id').get(getUser).put(protect, updateUser);\nmodule.exports = userRoutes;\n",
+    'server/controllers/users.js': 'function getUser(req, res) {\n  return 1;\n}\nfunction updateUser(req, res) {\n  return 2;\n}\nfunction protect(req, res, next) {\n  next();\n}\nmodule.exports = { getUser, updateUser, protect };\n',
+    'server/v1.js': "const Router = require('@koa/router');\nconst v1 = new Router();\nv1.get('/items', listItems);\nfunction listItems(ctx) {\n  ctx.body = [];\n}\n",
+    'web/src/http.js': "import axios from 'axios';\nconst client = axios.create();\nexport function loadUsers(page) {\n  return client.get('/users', { params: { page } });\n}\nexport function save(adminApp, data) {\n  return adminApp.post('/admin/save', data);\n}\nexport function cart() {\n  return api.get('/cart', { params: {} });\n}\n",
+  }), { git: false });
+  const routes = ix.routes.map((r) => `${r.method} ${r.path} ${r.file}`);
+  for (const r of ['POST /login server/routes/auth.js', 'GET /:id server/routes/users.js', 'PUT /:id server/routes/users.js', 'GET /items server/v1.js']) assert.ok(routes.includes(r), `missing ${r} in ${routes}`);
+  assert.ok(!ix.routes.some((r) => r.file.startsWith('web/')), `client calls are not routes: ${routes}`);
+  const login = ix.routes.find((r) => r.path === '/login');
+  assert.match(login.handler, /loginController/, 'the last handler argument, not the middleware');
+  assert.equal(login.handlerVia, 'import');
+  const put = ix.routes.find((r) => r.method === 'PUT');
+  assert.match(put.handler, /updateUser/, 'chained .put(protect, updateUser) -> updateUser');
+  assert.ok(['/users', '/admin/save', '/cart'].every((p) => ix.clientCalls.some((c) => c.path === p && c.file === 'web/src/http.js')), 'client calls are kept');
+});

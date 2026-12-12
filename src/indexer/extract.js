@@ -86,9 +86,28 @@ export function extractImports(source, lang) {
 }
 
 // ---------- HTTP routes (server side), across frameworks ----------
+// A file that is a JS/TS server: imports a server framework or has (req, res) handlers.
+const SERVER_FILE = /\b(?:require\(\s*|from\s+)['"](?:express|fastify|koa|@koa\/router|koa-router|hono|restify|@hapi\/hapi|polka|h3|elysia|@nestjs\/[\w-]+|next\/server)['"]|\bexpress\.Router\(|\bRouter\(\s*\)|\(\s*req\s*,\s*res\b|\(\s*request\s*,\s*reply\b/;
+// Receivers that are almost always servers, wherever they appear (the demo's `registerRoutes(router)` imports nothing).
+const SERVER_RECEIVERS = /^(?:app|router|fastify|hono|server)$/i;
+// Named routers (authRouter, userRoutes, adminApp, apiServer) and names front-end HTTP clients also use
+// (`const api = axios.create()`): routes only in files that are clearly servers.
+const NAMED_SERVER = /^[\w$]*(?:router|routes|app|server)$/i;
+const AMBIGUOUS_RECEIVERS = /^(?:api|r|route|routes)$/i;
+// `const v1 = express.Router()`, `let app = new Hono()`: whatever the name, it is a router.
+const ROUTER_DECL = /\b(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::\s*[\w$.<>]+\s*)?=\s*(?:await\s+)?(?:express\.Router|Router|express|new\s+(?:express\.)?Router|new\s+Hono|new\s+Koa|new\s+Elysia|Fastify|fastify|polka)\s*\(/g;
+
+/** Is `name.get('/x', handler)` a route definition rather than an HTTP client call? */
+function serverReceiver(name, ctx) {
+  if (SERVER_RECEIVERS.test(name) || ctx.routers.has(name)) return true;
+  return ctx.serverFile && (NAMED_SERVER.test(name) || AMBIGUOUS_RECEIVERS.test(name));
+}
+
 const ROUTE_RES = [
-  // Express, Koa, Fastify, Hono, Elysia, NestJS-style routers
-  { re: /\b(?:app|router|server|api|fastify|routes|r|route|hono)\.(get|post|put|patch|delete|all)\(\s*['"`]([^'"`]+)['"`]/gi },
+  // Express, Koa, Fastify, Hono, Elysia: app.get('/x', handler). A route always has a handler after the path, so
+  // `api.get('/cart')` (a client call) and `app.get('env')` (an Express setting) are not routes.
+  { re: /(?<![\w$])(?<recv>[A-Za-z_$][\w$]*)\.(?<verb>get|post|put|patch|delete|all)\(\s*['"`](?<path>[^'"`]+)['"`]\s*(?<comma>,)?/gi,
+    accept: (m, ctx) => !!m.groups.comma && serverReceiver(m.groups.recv, ctx) },
   // NestJS / Spring / Micronaut annotations
   { re: /@(Get|Post|Put|Patch|Delete)(?:Mapping)?\(\s*(?:(?:value|path)\s*=\s*)?\{?\s*['"]([^'"]*)['"]/g },
   { re: /@RequestMapping\(\s*(?:(?:value|path)\s*=\s*)?['"]([^'"]+)['"](?:[^)]*method\s*=\s*RequestMethod\.(\w+))?/g, swap: true },
@@ -133,22 +152,39 @@ export function extractRoutes(source) {
     const m = source.match(re);
     if (m) { filePrefix = ('/' + m[1]).replace(/\/+/g, '/').replace(/\/$/, ''); prefixLine = lineAt(source, m.index); break; }
   }
-  for (const { re, swap, method, prefix } of ROUTE_RES) {
+  const ctx = { serverFile: SERVER_FILE.test(source), routers: new Set([...source.matchAll(ROUTER_DECL)].map((m) => m[1])) };
+  const found = [];
+  for (const { re, swap, method, prefix, accept } of ROUTE_RES) {
     for (const m of source.matchAll(re)) {
-      let [verb, path] = swap ? [m[2], m[1]] : [m[1], m[2]];
+      if (accept && !accept(m, ctx)) continue;
+      let [verb, path] = m.groups ? [m.groups.verb, m.groups.path] : swap ? [m[2], m[1]] : [m[1], m[2]];
       if (method) [verb, path] = [method, m[1]];
-      if (path === undefined) continue;
-      const line = lineAt(source, m.index);
-      if (line === prefixLine) continue; // the class-level mapping itself is a prefix, not a route
-      if (prefix && !path.startsWith('/')) path = prefix + path;
-      if (!path.startsWith('/') && !path.startsWith('*')) path = '/' + path;
-      if (filePrefix && !path.startsWith(filePrefix + '/') && path !== filePrefix) path = (filePrefix + (path === '/' ? '' : path)) || '/';
-      const v = String(verb || 'ANY').toUpperCase();
-      const key = `${line}:${v}:${path}`;
-      if (seen.has(key)) continue; // two patterns can match the same line (e.g. router.get)
-      seen.add(key);
-      routes.push({ method: v, path, line });
+      found.push({ verb, path, index: m.index, prefix });
     }
+  }
+  // Express chains: router.route('/x').get(list).post(auth, create) — one path, several methods, each with its
+  // own handler (the last plain name in its arguments; middleware like `auth` comes first).
+  for (const m of source.matchAll(/(?<![\w$])([A-Za-z_$][\w$]*)\.route\(\s*['"`]([^'"`]+)['"`]\s*\)((?:\s*\.\s*(?:get|post|put|patch|delete|all)\s*\([^;]{0,400}?\))+)/gi)) {
+    if (!serverReceiver(m[1], ctx)) continue;
+    for (const v of m[3].matchAll(/\.\s*(get|post|put|patch|delete|all)\s*\(([^()]*)\)/gi)) {
+      const handlerName = v[2].split(',').map((a) => a.trim()).filter((a) => /^[A-Za-z_$][\w$.]*$/.test(a)).at(-1)?.split('.').at(-1);
+      found.push({ verb: v[1], path: m[2], index: m.index, handlerName });
+    }
+  }
+  found.sort((a, b) => a.index - b.index); // source order, whichever pattern found the route
+  for (const { verb, path: rawPath, index, prefix, handlerName } of found) {
+    if (rawPath === undefined) continue;
+    let path = rawPath;
+    const line = lineAt(source, index);
+    if (line === prefixLine) continue; // the class-level mapping itself is a prefix, not a route
+    if (prefix && !path.startsWith('/')) path = prefix + path;
+    if (!path.startsWith('/') && !path.startsWith('*')) path = '/' + path;
+    if (filePrefix && !path.startsWith(filePrefix + '/') && path !== filePrefix) path = (filePrefix + (path === '/' ? '' : path)) || '/';
+    const v = String(verb || 'ANY').toUpperCase();
+    const key = `${line}:${v}:${path}`;
+    if (seen.has(key)) continue; // two patterns can match the same line (e.g. router.get)
+    seen.add(key);
+    routes.push({ method: v, path, line, ...(handlerName ? { handlerName } : {}) });
   }
   return routes;
 }
@@ -249,10 +285,80 @@ export function extractUi(source) {
   return { strings, handlers };
 }
 
-/** Identifiers that are called somewhere in a piece of code: name( ... */
-export function calledNames(code) {
-  const out = new Set();
-  for (const m of code.matchAll(/(?<![\w$])([A-Za-z_$][\w$]*)\s*(?:<[^<>()]*>)?\s*\(/g)) if (!isKeyword(m[1])) out.add(m[1]);
+/**
+ * The code with comments and string literals blanked out (newlines kept), so text like "// call deleteAll()"
+ * or 'click save() to continue' is never mistaken for a call. Code inside `${...}` in template literals is kept.
+ * Limits (regex-free scanner, no parser): a regex literal containing a quote can blank the rest of its line.
+ */
+export function codeOnly(src, { hashComments = false } = {}) {
+  let out = '';
+  let i = 0;
+  const n = src.length;
+  while (i < n) {
+    const c = src[i];
+    const d = src[i + 1];
+    if (c === '/' && d === '/') { while (i < n && src[i] !== '\n') i++; continue; }
+    if (c === '/' && d === '*') {
+      const e = src.indexOf('*/', i + 2);
+      const end = e < 0 ? n : e + 2;
+      out += src.slice(i, end).replace(/[^\n]/g, ' ');
+      i = end;
+      continue;
+    }
+    if (hashComments && c === '#') { while (i < n && src[i] !== '\n') i++; continue; }
+    if (c === '"' || c === "'" || c === '`') {
+      const triple = c !== '`' && src.startsWith(c.repeat(3), i);
+      const quote = triple ? c.repeat(3) : c;
+      i += quote.length;
+      out += ' ';
+      while (i < n) {
+        if (src[i] === '\\') { i += 2; continue; }
+        if (src.startsWith(quote, i)) { i += quote.length; break; }
+        if (c === '`' && src[i] === '$' && src[i + 1] === '{') {
+          let depth = 1;
+          const start = i + 2;
+          i = start;
+          while (i < n && depth) { if (src[i] === '{') depth++; else if (src[i] === '}') depth--; i++; }
+          out += ` ${codeOnly(src.slice(start, i - 1), { hashComments })} `;
+          continue;
+        }
+        if (src[i] === '\n') {
+          if (!triple && c !== '`') break; // an unterminated one-line string ends with its line
+          out += '\n';
+        }
+        i++;
+      }
+      continue;
+    }
+    out += c;
+    i++;
+  }
+  return out;
+}
+
+/**
+ * Call sites in a piece of code (comments and strings ignored).
+ * @returns {Map<string, {member: boolean}>} member: every call of that name is on an object (`x.save()`, `A::b()`),
+ *   so which definition it reaches depends on the object's type, which a regex index cannot know.
+ */
+export function callSites(code, lang) {
+  const out = new Map();
+  const clean = codeOnly(code, { hashComments: !!lang?.hashComments });
+  for (const m of clean.matchAll(/(?<![\w$])([A-Za-z_$][\w$]*)\s*(?:<[^<>()]*>)?\s*\(/g)) {
+    const name = m[1];
+    if (isKeyword(name)) continue;
+    const before = clean.slice(Math.max(0, m.index - 24), m.index);
+    if (/\b(?:function|def|fn|func|fun|sub|class|new\s+class)\s*\*?\s*$/.test(before)) continue; // a definition, not a call
+    const member = /(?:\.|\?\.|->|::)\s*$/.test(before);
+    const prev = out.get(name);
+    out.set(name, { member: prev ? prev.member && member : member });
+  }
+  return out;
+}
+
+/** Identifiers that are called somewhere in a piece of code: name( ... (comments and strings ignored) */
+export function calledNames(code, lang) {
+  const out = new Set(callSites(code, lang).keys());
   return out;
 }
 
@@ -273,12 +379,7 @@ export function chunkMarkdown(text, maxChars = 1800) {
 }
 
 // ---------- Secrets ----------
-const SECRET_LINE = [
-  /(api[_-]?key|secret|passw(or)?d|pwd|token|private[_-]?key|client[_-]?secret|access[_-]?key)\w*["']?\s*[:=]\s*["'][^"'\s]{8,}["']/i,
-  /\b(sk-[A-Za-z0-9_-]{16,}|sk_live_[A-Za-z0-9]{16,}|AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{30,}|xox[baprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{30,})\b/,
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
-];
-export const looksSecret = (line) => SECRET_LINE.some((re) => re.test(line));
-export const redact = (text) => text.split('\n').map((l) => (looksSecret(l) ? l.replace(/(["'])[^"']{8,}\1/g, '$1[REDACTED]$1').replace(SECRET_LINE[1], '[REDACTED]').replace(SECRET_LINE[2], '[REDACTED PRIVATE KEY]') : l)).join('\n');
+// One implementation for the whole product (src/redact.js); re-exported here for existing callers.
+export { redact, containsSecret as looksSecret } from '../redact.js';
 
 export const MAX_BODY = MAX_BODY_LINES;

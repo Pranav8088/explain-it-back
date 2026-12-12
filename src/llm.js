@@ -1,5 +1,6 @@
 // Tiny provider-agnostic LLM client. Works in browsers and Node (uses fetch).
 // The API key is only ever sent to the provider you pick (or to your own proxyUrl).
+import { redactPrompt } from './redact.js';
 
 export const DEFAULT_MODELS = {
   anthropic: 'claude-sonnet-5-5',
@@ -45,6 +46,8 @@ export async function ask({
   maxTokens = 1024,
 }) {
   const f = fetchImpl || globalThis.fetch;
+  // Last gate before anything leaves the process: whatever built the prompt, secrets are removed here too.
+  ({ system, messages } = redactPrompt({ system, messages }));
 
   if (proxyUrl) {
     const res = await f(proxyUrl, {

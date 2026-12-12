@@ -1,6 +1,6 @@
 {
   "name": "explain-it-back",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Open-source on-screen assistant that explains how your app works: click anything to trace it from UI to handler, API, backend and database, and learn what, how, why, the design decisions and how to improve it. Any language. User and developer modes, quiz mode, bring your own AI (incl. local models).",
   "type": "module",
   "license": "MIT",
@@ -10,6 +10,8 @@
   },
   "exports": {
     "./widget": "./widget/explain-widget.js",
+    "./widget.css": "./widget/explain-widget.css",
+    "./knowledge": "./src/knowledge/index.js",
     "./llm": "./src/llm.js",
     "./quiz": "./src/quiz.js",
     "./server": "./server/explain-server.js",
@@ -21,7 +23,8 @@
   },
   "scripts": {
     "test": "node --test test/unit/*.test.mjs",
-    "test:e2e": "node test/e2e/widget.e2e.mjs && node test/e2e/devmode.e2e.mjs",
+    "test:e2e": "node test/e2e/widget.e2e.mjs && node test/e2e/devmode.e2e.mjs && node test/e2e/knowledge.e2e.mjs",
+    "eval": "node test/eval/knowledge.eval.mjs",
     "demo": "node demo/shop/run.mjs",
     "demo:page-only": "node test/e2e/serve.mjs",
     "prepublishOnly": "npm test"
@@ -35,6 +38,7 @@
     "server/",
     "widget/",
     "templates/",
+    "docs/",
     "README.md",
     "LICENSE",
     "CONTRIBUTING.md"

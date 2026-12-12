@@ -4,18 +4,84 @@ import { execFileSync } from 'node:child_process';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { basename, join, posix } from 'node:path';
 import { languageFor } from './languages.js';
-import { MAX_BODY, calledNames, chunkMarkdown, extractClientCalls, extractImports, extractRoutes, extractSymbols, extractUi, fileRoute, redact } from './extract.js';
+import { MAX_BODY, callSites, chunkMarkdown, extractClientCalls, extractImports, extractRoutes, extractSymbols, extractUi, fileRoute, redact } from './extract.js';
 
-export const INDEX_VERSION = 1;
+// 2: docs carry `help` (user-mode allowlist). Older indexes give user mode no docs until rebuilt.
+// 3: calls are [from, to, via]; routes carry handlerVia; client calls carry match/methodMatch.
+export const INDEX_VERSION = 3;
+
+/**
+ * How a relationship was established. The index is built with patterns, not a compiler, so it says how sure it is.
+ * Confirmed: read from the source and resolved through the file itself or its imports (or graphify's parser).
+ * Unconfirmed: the names match but nothing in the code ties the two places together.
+ */
+export const PROVENANCE = {
+  'same-file': { confirmed: true, label: 'called and defined in the same file' },
+  import: { confirmed: true, label: 'defined in a file this file imports' },
+  decorator: { confirmed: true, label: 'the function under the route decorator' },
+  'file-convention': { confirmed: true, label: 'framework file-routing convention' },
+  'graphify-extracted': { confirmed: true, label: 'read from the source by graphify (tree-sitter)' },
+  'unique-name': { confirmed: false, label: 'name match only: the only definition with that name, but no import links the files' },
+  guess: { confirmed: false, label: 'heuristic guess (several candidates, a method on an object of unknown type, or an inline handler)' },
+  'graphify-inferred': { confirmed: false, label: 'inferred by graphify, not read from the source' },
+};
+export const isConfirmed = (via) => via === undefined || !!PROVENANCE[via]?.confirmed; // undefined: an index from before provenance
+
+// Too common to link across files by name alone (`x.save()` could be anything's save).
+const COMMON_NAMES = new Set(('get set has put add run call apply bind push pop map filter reduce find foreach some every join split '
+  + 'save load init start stop open close send emit on off once then catch finally log error warn info debug trace update delete '
+  + 'create remove insert render handle handler process parse format tostring valueof main test describe it expect next done '
+  + 'resolve reject query exec execute fetch request read write print len str int list dict append extend items keys values sort '
+  + 'reverse copy clone clear reset size count length index slice splice concat includes indexof match replace test trim lower '
+  + 'upper encode decode serialize deserialize validate check use connect disconnect listen dispatch subscribe unsubscribe '
+  + 'setstate usestate useeffect usememo usecallback useref json text status sleep wait require import export default new super').split(' '));
+
+// ---------- user-mode help docs: an explicit allowlist ----------
+// User mode answers end users, so it may only quote docs written for them. Everything else (ADRs, runbooks,
+// CONTRIBUTING, internal notes) stays developer-only unless the repo explicitly lists it as help.
+export const DEFAULT_HELP_DOCS = ['README', 'README.*', 'docs/help/**', 'help/**'];
+export const CONFIG_FILE = 'explain.config.json';
+
+/** Minimal glob: `**` any folders, `*` within one path segment, `?` one character. Case-insensitive. */
+export function globToRegExp(glob) {
+  let re = '';
+  const g = String(glob).replace(/\\/g, '/').replace(/^\.?\//, '');
+  for (let i = 0; i < g.length; i++) {
+    const c = g[i];
+    if (c === '*' && g[i + 1] === '*') {
+      i++;
+      if (g[i + 1] === '/') { i++; re += '(?:.*/)?'; } else re += '.*';
+    } else if (c === '*') re += '[^/]*';
+    else if (c === '?') re += '[^/]';
+    else re += c.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+  }
+  return new RegExp(`^${re}$`, 'i');
+}
+
+/** Repo settings from explain.config.json (committed, so the whole team shares them). */
+export function loadConfig(root) {
+  let text;
+  try { text = readFileSync(join(root, CONFIG_FILE), 'utf8'); } catch (e) {
+    if (e.code === 'ENOENT') return {};
+    throw new Error(`Cannot read ${CONFIG_FILE}: ${e.message}`);
+  }
+  let config;
+  try { config = JSON.parse(text); } catch (e) { throw new Error(`${CONFIG_FILE} is not valid JSON: ${e.message}`); }
+  if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error(`${CONFIG_FILE} must contain a JSON object.`);
+  if (config.helpDocs !== undefined && (!Array.isArray(config.helpDocs) || !config.helpDocs.every((p) => typeof p === 'string' && p.trim()))) {
+    throw new Error(`${CONFIG_FILE}: "helpDocs" must be a list of path patterns, e.g. ["docs/help/**", "README.md"].`);
+  }
+  return config;
+}
 const SKIP_DIRS = new Set(['node_modules', '.git', '.hg', '.svn', 'dist', 'build', 'out', 'target', 'bin', 'obj', 'vendor', '.next', '.nuxt', '.svelte-kit', '.output', 'coverage', '__pycache__', '.venv', 'venv', 'env', '.tox', '.mypy_cache', '.pytest_cache', '.gradle', '.idea', '.vscode', 'Pods', 'DerivedData', '.dart_tool', '.explain', 'bower_components', 'jspm_packages', '.terraform', '.cache', 'tmp', 'logs', 'graphify-out', '.graphify']);
-const SECRET_FILES = /(^|\/)(\.env(\..*)?|.*\.(pem|key|p12|pfx|jks|keystore|crt|cer)|id_[rd]sa.*|.*credentials.*|.*secrets?\.(json|ya?ml|toml|ini)|\.npmrc|\.pypirc|\.netrc)$/i;
-const LOCKFILES = /(^|\/)(package-lock\.json|yarn\.lock|pnpm-lock\.yaml|Cargo\.lock|poetry\.lock|Gemfile\.lock|composer\.lock|go\.sum)$/;
-const MAX_FILE_BYTES = 400_000;
+export const SECRET_FILES = /(^|\/)(\.env(\..*)?|.*\.(pem|key|p12|pfx|jks|keystore|crt|cer)|id_[rd]sa.*|.*credentials.*|.*secrets?\.(json|ya?ml|toml|ini)|\.npmrc|\.pypirc|\.netrc)$/i;
+export const LOCKFILES = /(^|\/)(package-lock\.json|yarn\.lock|pnpm-lock\.yaml|Cargo\.lock|poetry\.lock|Gemfile\.lock|composer\.lock|go\.sum)$/;
+export const MAX_FILE_BYTES = 400_000;
 
 const toPosix = (p) => p.replace(/\\/g, '/');
 const noExt = (p) => p.replace(/(\.blade)?\.[^./]+$/, '');
 
-function listFiles(root) {
+export function listFiles(root) {
   try {
     const out = execFileSync('git', ['-C', root, 'ls-files', '-co', '--exclude-standard', '-z'], { encoding: 'utf8', maxBuffer: 1e8, stdio: ['ignore', 'pipe', 'ignore'] });
     const files = out.split('\0').filter(Boolean).map(toPosix);
@@ -36,7 +102,7 @@ function listFiles(root) {
   }
 }
 
-function gitHistory(root, maxCommits = 1500) {
+export function gitHistory(root, maxCommits = 1500) {
   const byFile = new Map();
   try {
     const out = execFileSync('git', ['-C', root, 'log', '--no-merges', `-n${maxCommits}`, '--date=short', '--format=%x1e%h%x1f%ad%x1f%s', '--name-only'], { encoding: 'utf8', maxBuffer: 1e8, stdio: ['ignore', 'pipe', 'ignore'] });
@@ -45,7 +111,7 @@ function gitHistory(root, maxCommits = 1500) {
       const [hash, date, subject] = head.split('\x1f');
       for (const n of names.map((x) => x.trim()).filter(Boolean)) {
         const list = byFile.get(n) || [];
-        if (list.length < 6) list.push({ hash, date, subject: subject.slice(0, 160) });
+        if (list.length < 6) list.push({ hash, date, subject: redact(subject.slice(0, 160)) });
         byFile.set(n, list);
       }
     }
@@ -118,7 +184,14 @@ export function routeMatch(clientPath, routePath) {
   return 0;
 }
 
-export function buildIndex(root, { includeSource = true, maxFiles = 5000, git = true, log = () => {} } = {}) {
+/**
+ * @param {string[]} [o.helpDocs]  path patterns of docs written for end users (user mode). Default: explain.config.json
+ *                                 "helpDocs", else DEFAULT_HELP_DOCS. Listing them replaces the defaults.
+ */
+export function buildIndex(root, { includeSource = true, maxFiles = 5000, git = true, log = () => {}, helpDocs } = {}) {
+  const helpPatterns = helpDocs ?? loadConfig(root).helpDocs ?? DEFAULT_HELP_DOCS;
+  const helpRes = helpPatterns.map(globToRegExp);
+  const isHelpDoc = (p) => helpRes.some((re) => re.test(p));
   const all = listFiles(root).filter((p) => !skipPath(p) && languageFor(p));
   if (all.length > maxFiles) log(`Indexing the first ${maxFiles} of ${all.length} files (raise --max-files to index more).`);
   const paths = all.slice(0, maxFiles);
@@ -147,7 +220,8 @@ export function buildIndex(root, { includeSource = true, maxFiles = 5000, git = 
     const safeLines = text.split(/\r?\n/);
 
     if (info.doc) {
-      for (const c of chunkMarkdown(text)) docs.push({ file: path, ...c, adr: /(^|\/)(adr|adrs|decisions?|rfcs?)(\/|$)|(^|\/)\d{3,4}-[\w-]+\.md$/i.test(path) });
+      const help = isHelpDoc(path);
+      for (const c of chunkMarkdown(text)) docs.push({ file: path, ...c, adr: /(^|\/)(adr|adrs|decisions?|rfcs?)(\/|$)|(^|\/)\d{3,4}-[\w-]+\.md$/i.test(path), help });
       continue;
     }
     const lang = info.lang;
@@ -189,53 +263,91 @@ export function buildIndex(root, { includeSource = true, maxFiles = 5000, git = 
     (symsByName.get(s.name) || symsByName.set(s.name, []).get(s.name)).push(s);
   }
   const enclosing = (file, line) => (symsByFile.get(file) || []).filter((s) => s.line <= line && s.end >= line && s.kind !== 'class').sort((a, b) => (a.end - a.line) - (b.end - b.line))[0] || null;
-  /** Picks the definition of `name` that `fromFile` most likely means: same file, then imports, then a unique global. */
-  const lookup = (name, fromFile) => {
+
+  // ----- linking. Every relationship records how it was established (see PROVENANCE) -----
+  /** Which definition does a call to `name` in `fromFile` reach? Returns {t, via} or null (no edge beats a wrong edge). */
+  const resolveName = (name, fromFile, member) => {
     const c = symsByName.get(name);
     if (!c) return null;
-    return c.find((s) => s.file === fromFile) || c.find((s) => fileByPath.get(fromFile)?.imports.includes(s.file)) || (c.length <= 2 ? c[0] : null);
+    const same = c.filter((s) => s.file === fromFile);
+    if (same.length) return { t: same[0], via: same.length === 1 ? 'same-file' : 'guess' }; // several = overloads: which one is unknown
+    const imports = fileByPath.get(fromFile)?.imports || [];
+    const imported = c.filter((s) => imports.includes(s.file));
+    if (imported.length === 1) return { t: imported[0], via: 'import' };
+    if (imported.length > 1) return { t: imported[0], via: 'guess' };
+    // Nothing ties the two files together: only the name matches. Common or short names are never linked that way.
+    if (name.length < 3 || COMMON_NAMES.has(name.toLowerCase())) return null;
+    if (c.length === 1) return { t: c[0], via: member ? 'guess' : 'unique-name' }; // x.name(): x's type is unknown
+    return null; // several unrelated definitions: no edge rather than a coin toss
   };
 
-  const calls = [];
+  const calls = []; // [fromId, toId, via]
   for (const s of symbols) {
     if (s.kind === 'class' || s.kind === 'type') continue; // their bodies are their methods; methods carry the calls
+    const lang = languageFor(s.file)?.lang;
     const seen = new Set();
-    for (const name of calledNames(bodies.get(s.id).split('\n').slice(1).join('\n'))) {
+    for (const [name, { member }] of callSites(bodies.get(s.id).split('\n').slice(1).join('\n'), lang)) {
       if (name === s.name) continue;
-      const t = lookup(name, s.file);
-      if (t && t.id !== s.id && !seen.has(t.id)) { seen.add(t.id); calls.push([s.id, t.id]); }
+      const r = resolveName(name, s.file, member);
+      if (r && r.t.id !== s.id && !seen.has(r.t.id)) { seen.add(r.t.id); calls.push([s.id, r.t.id, r.via]); }
     }
   }
 
+  // Route -> handler, with how the handler was found (r.handlerVia).
+  const REQUEST_ARGS = new Set(['req', 'res', 'request', 'response', 'reply', 'ctx', 'context', 'next', 'c', 'h', 'event']);
   for (const r of routes) {
     const fileText = r.fileBased ? null : bodiesLine(root, r.file, r.line);
+    const inFile = symsByFile.get(r.file) || [];
     let h = null;
-    if (r.fileBased) h = (symsByFile.get(r.file) || []).find((s) => /^(default|GET|POST|PUT|PATCH|DELETE|handler|load|loader|action|Page)$/.test(s.name)) || (symsByFile.get(r.file) || [])[0];
-    if (!h && fileText && /^\s*(@|#\[|\[)/.test(fileText)) h = (symsByFile.get(r.file) || []).find((s) => s.line > r.line && s.line <= r.line + 4);
+    let via = null;
+    if (r.fileBased) {
+      h = inFile.find((s) => /^(default|GET|POST|PUT|PATCH|DELETE|handler|load|loader|action|Page)$/.test(s.name)) || null;
+      via = h ? 'file-convention' : null;
+    }
+    if (!h && r.handlerName) {
+      const x = resolveName(r.handlerName, r.file, false);
+      if (x) { h = x.t; via = x.via; }
+    }
+    if (!h && fileText && /^\s*(@|#\[|\[)/.test(fileText)) {
+      h = inFile.find((s) => s.line > r.line && s.line <= r.line + 4) || null;
+      via = h ? 'decorator' : null;
+    }
     if (!h && fileText) {
+      // app.post('/x', auth, validate, handler): the last argument that names a known function.
       const args = fileText.split(/['"`]\s*,/).slice(1).join(',');
       for (const m of args.matchAll(/(?<![\w$.])([A-Za-z_$][\w$]*(?:\.[A-Za-z_$][\w$]*)*)\s*(?=[,)])/g)) {
-        const t = lookup(m[1].split('.').at(-1), r.file);
-        if (t) h = t;
+        const name = m[1].split('.').at(-1);
+        if (REQUEST_ARGS.has(name)) continue; // (req, res) => ... : an inline handler, not a name
+        const x = resolveName(name, r.file, false);
+        if (x) { h = x.t; via = x.via; }
       }
     }
-    if (!h) h = enclosing(r.file, r.line);
+    if (!h && inFile.length) {
+      // Inline handler or unreadable route: the function that contains the route line is only a guess.
+      h = enclosing(r.file, r.line) || (r.fileBased ? inFile[0] : null);
+      via = h ? 'guess' : null;
+    }
     r.handler = h?.id || null;
+    r.handlerVia = via;
   }
 
+  // Frontend call -> server route, with how well they match (c.match, c.methodMatch). Unmatched calls keep route: null.
   for (const c of clientCalls) {
     c.from = enclosing(c.file, c.line)?.id || null;
     let best = null;
     let bestScore = 0;
+    let bestMatch = 0;
     routes.forEach((r, i) => {
       if (r.method === 'PAGE') return;
       const m = routeMatch(c.partial ? c.path + '*' : c.path, r.path);
       // c.method is '' when the call's HTTP method couldn't be read (e.g. fetch options built elsewhere).
       // More literal segments = more specific route (/items/{id} beats /items for /api/v1/items/{id}).
       const score = m * (r.method === c.method ? 2 : r.method === 'ANY' || !c.method ? 1 : 0.25) + (m ? r.path.split('/').length * 0.01 : 0);
-      if (score > bestScore) { bestScore = score; best = i; }
+      if (score > bestScore) { bestScore = score; best = i; bestMatch = m; }
     });
     c.route = best;
+    c.match = best == null ? null : bestMatch === 2 ? 'exact' : 'suffix';
+    c.methodMatch = best == null ? null : !c.method ? 'unknown' : routes[best].method === c.method || routes[best].method === 'ANY';
   }
 
   const readme = docs.find((d) => /^readme\./i.test(basename(d.file)) && !d.file.includes('/'));
@@ -245,7 +357,8 @@ export function buildIndex(root, { includeSource = true, maxFiles = 5000, git = 
     createdAt: new Date().toISOString(),
     gitHead: git ? gitHead(root) : null, // lets `explain doctor` tell when the index is out of date
     includeSource,
-    stats: { files: files.length, symbols: symbols.length, routes: routes.length, docs: docs.length, languages: langCount },
+    helpDocs: helpPatterns,
+    stats: { files: files.length, symbols: symbols.length, routes: routes.length, docs: docs.length, helpDocs: new Set(docs.filter((d) => d.help).map((d) => d.file)).size, languages: langCount },
     summary: readme ? readme.text.slice(0, 1200) : '',
     files,
     symbols,

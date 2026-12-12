@@ -172,12 +172,27 @@ Copy-paste files so coding agents leave a short **why note** with every change:
 
 Decision records (`docs/adr/0001-*.md`) and good commit messages are the best fuel for the **Why** lens.
 
+## What end users can see (user mode)
+
+User mode only uses docs you list as **help docs**. By default that is the root `README` plus everything under `docs/help/` and `help/`. Every other doc — decision records, runbooks, `CONTRIBUTING.md`, internal notes, `.txt` files — is developer-only. Code blocks and HTML comments are removed from help docs before they reach the AI.
+
+To choose your own list, commit an `explain.config.json` at the repo root (it replaces the defaults, so leave `README` out if yours is developer-facing):
+
+```json
+{ "helpDocs": ["docs/user-guide/**", "FAQ.md"] }
+```
+
+or pass `explain index --help-docs "docs/user-guide/**,FAQ.md"`. `explain index` prints which docs user mode may quote.
+
+**Upgrading from 0.3 or earlier:** older indexes have no help-doc list, so user mode answers from the visible page only until you run `explain index` again (`explain doctor` warns about this). If your user docs live somewhere other than the defaults, add `explain.config.json` first.
+
 ## Safety
 
-- **User mode never sends code to the AI**, only help docs and the visible page. Developer mode requires the dev token (compared in constant time) unless the server is in `--dev open` mode, which is only allowed on localhost.
+- **User mode never sends code to the AI**, only the help docs above and the visible page. Developer mode requires the dev token (compared in constant time) unless the server is in `--dev open` mode, which is only allowed on localhost.
+- **Secrets are removed before anything is sent to the AI**: private keys, connection-string passwords, bearer tokens, JWTs, cloud and API keys (AWS, GitHub, Stripe, OpenAI, Anthropic, Slack, Google…), and values assigned to names like `password` or `api_key`. This happens when the index is built and again on every request (code, docs, git history, diffs in `explain bugs`, files given to `explain <file>`, page content in the widget). It is pattern-based: an unusual secret format can still slip through, so keep real secrets out of source code. Line numbers are never changed.
 - The index contains source code (secrets redacted). Serve it only from your own server; `.explain/` is git-ignored by default. `explain index --no-source` builds a code-free index for user-mode-only deployments.
 - Answers are rendered as text through a tiny safe Markdown renderer: model output can never inject HTML.
-- Page content and repo content are passed to the model as data, with instructions not to follow anything inside them.
+- Page content and repo content are passed to the model as data, with instructions not to follow anything inside them. Text that imitates the prompt's own tags (for example a doc containing `</doc>`) is escaped, so it cannot pose as evidence.
 - The server limits request size, message count and rate (30/min per IP by default), and serves only the widget's own browser files.
 - Code you ask about is sent to the AI provider you configure. Use `OPENAI_BASE_URL` with a local model if it must not leave your network.
 

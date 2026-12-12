@@ -31,6 +31,7 @@ const PY = {
   ],
   imports: [/^\s*from\s+([.\w]+)\s+import\s/gm, /^\s*import\s+([\w.]+)/gm],
   comment: HASH_COMMENT,
+  hashComments: true,
   docstring: true,
 };
 
@@ -68,6 +69,7 @@ const RUBY = {
   ],
   imports: [/require(?:_relative)?\s*\(?\s*['"]([^'"]+)['"]/g],
   comment: HASH_COMMENT,
+  hashComments: true,
 };
 
 const PHP = {
@@ -109,10 +111,11 @@ const ELIXIR = {
   ],
   imports: [/^\s*(?:alias|import|use)\s+([\w.]+)/gm],
   comment: HASH_COMMENT,
+  hashComments: true,
 };
 
 const LUA = { name: 'lua', symbols: [{ kind: 'function', re: /^(\s*)(?:local\s+)?function\s+([\w.:]+)/ }], imports: [/require\s*\(?\s*['"]([^'"]+)['"]/g], comment: DASH_COMMENT };
-const SHELL = { name: 'shell', symbols: [{ kind: 'function', re: /^(\s*)(?:function\s+)?([\w-]+)\s*\(\)\s*\{?/ }], imports: [/^\s*(?:source|\.)\s+([\w./-]+)/gm], comment: HASH_COMMENT };
+const SHELL = { name: 'shell', symbols: [{ kind: 'function', re: /^(\s*)(?:function\s+)?([\w-]+)\s*\(\)\s*\{?/ }], imports: [/^\s*(?:source|\.)\s+([\w./-]+)/gm], comment: HASH_COMMENT, hashComments: true };
 
 /** Fallback for any language we have no entry for: the common definition keywords. */
 export const GENERIC = { name: 'other', symbols: [{ kind: 'function', re: /^(\s*)(?:function|def|fn|func|fun|sub|proc|procedure)\s+([\w.:]+)/i }], imports: [], comment: /^\s*(\/\/+|#|--|;+|\*)\s?/ };

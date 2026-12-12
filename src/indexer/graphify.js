@@ -107,7 +107,11 @@ export function mergeGraph(index, graph, { readLines = () => null } = {}) {
     const from = nodeToSym.get(e.source);
     const to = nodeToSym.get(e.target);
     if (e.relation === 'calls' && from && to && from.id !== to.id) {
-      if (!callSet.has(`${from.id}>${to.id}`)) { callSet.add(`${from.id}>${to.id}`); index.calls.push([from.id, to.id]); stats.calls++; }
+      // Keep graphify's confidence: an INFERRED call is not a fact. An EXTRACTED call confirms a weaker regex edge.
+      const via = e.confidence === 'EXTRACTED' ? 'graphify-extracted' : 'graphify-inferred';
+      const key = `${from.id}>${to.id}`;
+      if (!callSet.has(key)) { callSet.add(key); index.calls.push([from.id, to.id, via]); stats.calls++; }
+      else if (via === 'graphify-extracted') { const edge = index.calls.find(([a, b]) => a === from.id && b === to.id); if (edge && ['unique-name', 'guess'].includes(edge[2])) edge[2] = via; }
       continue;
     }
     if (e.relation === 'rationale_for') {
@@ -115,7 +119,7 @@ export function mergeGraph(index, graph, { readLines = () => null } = {}) {
       const text = String(why?.label || '').trim();
       if (!text) continue;
       const target = to || null;
-      const entry = { text: text.slice(0, 400), file: toPosix(why.source_file), line: lineOf(why.source_location), confidence: e.confidence || 'EXTRACTED' };
+      const entry = { text: redact(text.slice(0, 400)), file: toPosix(why.source_file), line: lineOf(why.source_location), confidence: e.confidence || 'EXTRACTED' };
       if (target) (target.rationale ||= []).push(entry);
       else {
         const f = index.files.find((x) => x.path === toPosix(nodeById.get(e.target)?.source_file));
@@ -126,8 +130,8 @@ export function mergeGraph(index, graph, { readLines = () => null } = {}) {
     }
     if (['contains', 'method', 'imports', 'imports_from', 'calls'].includes(e.relation)) continue;
     // Everything else (implements, references, shares_data_with, semantically_similar_to, ...) with its confidence.
-    const a = from?.id || nodeById.get(e.source)?.label;
-    const b = to?.id || nodeById.get(e.target)?.label;
+    const a = from?.id || redact(String(nodeById.get(e.source)?.label ?? '')) || null;
+    const b = to?.id || redact(String(nodeById.get(e.target)?.label ?? '')) || null;
     if (a && b) relations.push({ from: a, to: b, relation: e.relation, confidence: e.confidence || 'INFERRED', score: e.confidence_score ?? null });
   }
   stats.relations = relations.length;
@@ -138,14 +142,14 @@ export function mergeGraph(index, graph, { readLines = () => null } = {}) {
     if (n.community == null || n.file_type === 'rationale') continue;
     const c = (communities[n.community] ||= { id: n.community, files: new Set(), members: [] });
     if (n.source_file) c.files.add(toPosix(n.source_file));
-    if (n.file_type === 'code' && c.members.length < 12) c.members.push(cleanName(n.label));
+    if (n.file_type === 'code' && c.members.length < 12) c.members.push(redact(cleanName(n.label)));
   }
   const labels = graph.graph?.community_labels || graph.community_labels || {};
   index.graph = {
     source: 'graphify',
     stats,
     relations: relations.slice(0, 5000),
-    communities: Object.values(communities).map((c) => ({ id: c.id, label: labels[c.id] || null, files: [...c.files].slice(0, 20), members: c.members })).sort((a, b) => b.files.length - a.files.length),
+    communities: Object.values(communities).map((c) => ({ id: c.id, label: labels[c.id] ? redact(String(labels[c.id])) : null, files: [...c.files].slice(0, 20), members: c.members })).sort((a, b) => b.files.length - a.files.length),
   };
   return index;
 }

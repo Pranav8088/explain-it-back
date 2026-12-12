@@ -1,6 +1,7 @@
 // Turns "what is on screen + what the user asked" into the slice of the codebase that answers it:
 // screen element -> code that renders it -> event handler -> API call -> server route -> services -> data.
 import { formatSignals, scanSignals } from './signals.js';
+import { escapeAttr, escapeTags } from './escape.js';
 
 const STOP = new Set('a an the is are was were be to of in on for and or not it this that these those what how why when where which who does do did can could should would will i you we my me our your with from by as at about into over explain tell show work works working there here its get set use used make made click clicks clicking clicked button buttons press pressed tap happens happen happening page screen element step steps end flow trace'.split(' '));
 
@@ -50,7 +51,8 @@ function prepare(index) {
   return prepared;
 }
 
-export function search(index, query, { limit = 12, types } = {}) {
+/** @param {(doc:object)=>boolean} [o.docFilter]  only these docs may match (applied before ranking, not after) */
+export function search(index, query, { limit = 12, types, docFilter } = {}) {
   const P = prepare(index);
   const q = [...new Set(tokenize(query))];
   if (!q.length) return [];
@@ -59,6 +61,7 @@ export function search(index, query, { limit = 12, types } = {}) {
   const scored = [];
   for (const d of P.docs) {
     if (types && !types.includes(d.ref.type)) continue;
+    if (docFilter && d.ref.type === 'doc' && !docFilter(index.docs[d.ref.i])) continue;
     let score = 0;
     let matched = 0;
     const tf = new Map();
@@ -184,8 +187,8 @@ const CHANGELOG = /(^|\/)(changelog|changes|history|release[-_ ]?notes|news)[^/]
  * or be a decision record about it; otherwise the best keyword matches are used.
  * A relevant decision record comes whole (context, decision, consequences).
  */
-function relevantDocs(index, query, { adrFirst = true, limit = 4, mention = [] } = {}) {
-  const hits = search(index, query, { types: ['doc'], limit: limit * 5 })
+function relevantDocs(index, query, { adrFirst = true, limit = 4, mention = [], only } = {}) {
+  const hits = search(index, query, { types: ['doc'], limit: limit * 5, docFilter: only })
     .map((h) => ({ ...h, doc: index.docs[h.i] }))
     // Changelogs mention everything; they are weak evidence for "why".
     .map((h) => ({ ...h, score: h.score * (CHANGELOG.test(h.doc.file) ? 0.3 : 1) * (h.doc.adr ? 1.5 : 1) }))
@@ -198,7 +201,7 @@ function relevantDocs(index, query, { adrFirst = true, limit = 4, mention = [] }
     : hits.filter((h) => h.score >= top * 0.45);
   kept = kept.map((h) => h.doc);
   for (const file of new Set(kept.filter((d) => d.adr).map((d) => d.file))) {
-    for (const d of index.docs) if (d.file === file && !kept.includes(d)) kept.push(d);
+    for (const d of index.docs) if (d.file === file && !kept.includes(d) && (!only || only(d))) kept.push(d);
   }
   if (adrFirst) kept.sort((a, b) => Number(b.adr) - Number(a.adr) || (a.file === b.file ? a.line - b.line : 0));
   return kept.slice(0, limit);
@@ -218,7 +221,7 @@ export function retrieveForDev(index, { question = '', element, pageUrl, budget 
   if (element) {
     const loc = locateElement(index, element);
     if (loc.matches.length) {
-      parts.push('<screen_element_found_in_code>\n' + loc.matches.map((m) => `${m.file}:${m.line}  ${m.how} "${m.text}"`).join('\n') + '\n</screen_element_found_in_code>');
+      parts.push('<screen_element_found_in_code>\n' + escapeTags(loc.matches.map((m) => `${m.file}:${m.line}  ${m.how} "${m.text}"`).join('\n')) + '\n</screen_element_found_in_code>');
       loc.matches.slice(0, 4).forEach((m) => sources.push({ file: m.file, line: m.line, name: `"${m.text}"` }));
     }
     seeds.push(...loc.handlers.map((s) => s.id), ...loc.components.map((s) => s.id));
@@ -244,21 +247,21 @@ export function retrieveForDev(index, { question = '', element, pageUrl, budget 
   const flow = { symbols: [...primary.symbols], hops: [...primary.hops] };
   for (const s of secondary.symbols) if (!flow.symbols.some((x) => x.id === s.id)) flow.symbols.push(s);
   for (const h of secondary.hops) if (!flow.hops.some((x) => x.from === h.from && x.call === h.call)) flow.hops.push(h);
-  if (flow.hops.length) parts.push('<frontend_to_backend_calls>\n' + flow.hops.map((h) => `${P.symById.get(h.from)?.name} calls ${h.call} at ${h.at} -> handled by ${h.route}`).join('\n') + '\n</frontend_to_backend_calls>');
+  if (flow.hops.length) parts.push('<frontend_to_backend_calls>\n' + escapeTags(flow.hops.map((h) => `${P.symById.get(h.from)?.name} calls ${h.call} at ${h.at} -> handled by ${h.route}`).join('\n')) + '\n</frontend_to_backend_calls>');
 
   let used = parts.join('').length;
   const files = new Set();
   for (const s of flow.symbols) {
     const calls = (P.callees.get(s.id) || []).map((id) => P.symById.get(id)?.name).filter(Boolean);
-    const head = `<code file="${s.file}" lines="${s.line}-${s.end}" symbol="${s.parent ? s.parent + '.' : ''}${s.name}" kind="${s.kind}"${calls.length ? ` calls="${calls.join(', ')}"` : ''}>`;
+    const head = `<code file="${escapeAttr(s.file)}" lines="${s.line}-${s.end}" symbol="${escapeAttr(`${s.parent ? s.parent + '.' : ''}${s.name}`)}" kind="${escapeAttr(s.kind)}"${calls.length ? ` calls="${escapeAttr(calls.join(', '))}"` : ''}>`;
     // A class is shown as an outline: its methods appear as their own blocks when they matter.
     const members = s.kind === 'class' ? (P.symsByFile.get(s.file) || []).filter((m) => m.parent === s.name && m.line > s.line && m.end <= s.end) : [];
     const body = members.length
       ? `${s.signature}\n  members: ${members.map((m) => `${m.name} (line ${m.line})`).join(', ')}`
       : s.body ? numbered(clip(s.body, 6000), s.line) : `${s.signature}\n(source not included in the index)`;
     // Rationale comments graphify tied to this symbol: recorded "why", straight from the source.
-    const why = (s.rationale || []).map((r) => `<recorded_rationale at="${r.file}:${r.line}" confidence="${r.confidence}">${r.text}</recorded_rationale>`).join('\n');
-    const block = `${head}\n${why ? why + '\n' : ''}${body}\n</code>`;
+    const why = (s.rationale || []).map((r) => `<recorded_rationale at="${escapeAttr(`${r.file}:${r.line}`)}" confidence="${escapeAttr(r.confidence)}">${escapeTags(r.text)}</recorded_rationale>`).join('\n');
+    const block = `${head}\n${why ? why + '\n' : ''}${escapeTags(body)}\n</code>`;
     if (used + block.length > budget) break;
     used += block.length;
     parts.push(block);
@@ -267,7 +270,7 @@ export function retrieveForDev(index, { question = '', element, pageUrl, budget 
   }
 
   const commits = [...files].flatMap((f) => (P.fileByPath.get(f)?.commits || []).slice(0, 4).map((c) => `${f}: ${c.date} ${c.hash} ${c.subject}`));
-  if (commits.length) parts.push('<git_history>\n' + commits.join('\n') + '\n</git_history>');
+  if (commits.length) parts.push('<git_history>\n' + escapeTags(commits.join('\n')) + '\n</git_history>');
 
   // Bug hunting: deterministic pattern hits in the code shown, as leads for the model to confirm or dismiss.
   if (signals) {
@@ -281,13 +284,13 @@ export function retrieveForDev(index, { question = '', element, pageUrl, budget 
     const ids = new Set(flow.symbols.map((s) => s.id));
     const label = (x) => P.symById.get(x)?.name || x;
     const rel = index.graph.relations.filter((r) => ids.has(r.from) || ids.has(r.to)).slice(0, 25);
-    if (rel.length) parts.push('<graph_relations source="graphify">\n' + rel.map((r) => `${label(r.from)} ${r.relation} ${label(r.to)} [${r.confidence}${r.score != null ? ` ${r.score}` : ''}]`).join('\n') + '\n</graph_relations>');
+    if (rel.length) parts.push('<graph_relations source="graphify">\n' + escapeTags(rel.map((r) => `${label(r.from)} ${r.relation} ${label(r.to)} [${r.confidence}${r.score != null ? ` ${r.score}` : ''}]`).join('\n')) + '\n</graph_relations>');
   }
 
   const docQuery = [q, ...flow.symbols.slice(0, 6).map((s) => s.name)].join(' ');
   const docs = relevantDocs(index, docQuery, { mention: flow.symbols.slice(0, 8).map((s) => s.name) });
   for (const d of docs) {
-    const block = `<doc file="${d.file}" line="${d.line}"${d.adr ? ' type="architecture-decision"' : ''}>\n${d.text}\n</doc>`;
+    const block = `<doc file="${escapeAttr(d.file)}" line="${d.line}"${d.adr ? ' type="architecture-decision"' : ''}>\n${escapeTags(d.text)}\n</doc>`;
     if (used + block.length > budget + 6000) break;
     used += block.length;
     parts.push(block);
@@ -296,19 +299,30 @@ export function retrieveForDev(index, { question = '', element, pageUrl, budget 
   return { context: parts.join('\n\n'), sources: dedupe(sources), found: flow.symbols.length > 0 };
 }
 
-/** Context for end users: product docs only, never code. */
+/** Code examples in help docs are developer material: user mode never shows code. */
+export function stripForUsers(text) {
+  return String(text)
+    .replace(/^[ \t]{0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^[ \t]{0,3}\1[ \t]*(?=\r?$)|(?![\s\S]))/gm, '(code example omitted)')
+    .replace(/<!--[\s\S]*?(?:-->|$)/g, '');
+}
+
+/**
+ * Context for end users: only docs the repo lists as help (index.docs[].help, see DEFAULT_HELP_DOCS),
+ * with code examples removed. Never code, decision records, runbooks or other internal docs.
+ * An index built before the allowlist existed has no `help` flags, so it yields nothing (fail closed).
+ */
 export function retrieveForUser(index, { question = '', element } = {}) {
   const q = [question, element?.text, element?.ariaLabel].filter(Boolean).join(' ');
-  const docs = relevantDocs(index, q, { adrFirst: false, limit: 4 }).filter((d) => !d.adr);
-  return { context: docs.map((d) => `<help_doc title="${d.heading}">\n${d.text}\n</help_doc>`).join('\n\n'), sources: [] };
+  const docs = relevantDocs(index, q, { adrFirst: false, limit: 4, only: (d) => d.help === true });
+  return { context: docs.map((d) => `<help_doc title="${escapeAttr(d.heading)}">\n${escapeTags(stripForUsers(d.text))}\n</help_doc>`).join('\n\n'), sources: [] };
 }
 
 /** A map of the whole system for architecture / design questions. */
 export function overviewContext(index, { budget = 30000 } = {}) {
   const P = prepare(index);
   const parts = [];
-  parts.push(`<repo name="${index.name}" files="${index.stats.files}" symbols="${index.stats.symbols}" languages="${Object.entries(index.stats.languages).map(([k, v]) => `${k}:${v}`).join(', ')}" />`);
-  if (index.summary) parts.push(`<readme>\n${index.summary}\n</readme>`);
+  parts.push(`<repo name="${escapeAttr(index.name)}" files="${index.stats.files}" symbols="${index.stats.symbols}" languages="${escapeAttr(Object.entries(index.stats.languages).map(([k, v]) => `${k}:${v}`).join(', '))}" />`);
+  if (index.summary) parts.push(`<readme>\n${escapeTags(index.summary)}\n</readme>`);
   const dirs = {};
   for (const f of index.files) {
     const d = f.path.includes('/') ? f.path.split('/').slice(0, 2).join('/').replace(/\/[^/]*\.[^/]*$/, '') : '.';
@@ -316,24 +330,24 @@ export function overviewContext(index, { budget = 30000 } = {}) {
     dirs[d].files++;
     dirs[d].langs.add(f.lang);
   }
-  parts.push('<folders>\n' + Object.entries(dirs).sort((a, b) => b[1].files - a[1].files).slice(0, 40).map(([d, v]) => `${d}/  ${v.files} files (${[...v.langs].join(', ')})`).join('\n') + '\n</folders>');
-  if (index.routes.length) parts.push('<routes>\n' + index.routes.slice(0, 80).map((r) => `${r.method} ${r.path}  ${r.file}:${r.line}${r.handler ? ' -> ' + P.symById.get(r.handler)?.name : ''}`).join('\n') + '\n</routes>');
+  parts.push('<folders>\n' + escapeTags(Object.entries(dirs).sort((a, b) => b[1].files - a[1].files).slice(0, 40).map(([d, v]) => `${d}/  ${v.files} files (${[...v.langs].join(', ')})`).join('\n')) + '\n</folders>');
+  if (index.routes.length) parts.push('<routes>\n' + escapeTags(index.routes.slice(0, 80).map((r) => `${r.method} ${r.path}  ${r.file}:${r.line}${r.handler ? ' -> ' + P.symById.get(r.handler)?.name : ''}`).join('\n')) + '\n</routes>');
   const degree = index.symbols.map((s) => ({ s, d: (P.callees.get(s.id)?.length || 0) + 2 * (P.callers.get(s.id)?.length || 0) })).filter((x) => x.d > 0).sort((a, b) => b.d - a.d).slice(0, 30);
-  if (degree.length) parts.push('<most_connected_code>\n' + degree.map(({ s, d }) => `${s.file}:${s.line} ${s.kind} ${s.name} (links: ${d})${s.doc ? ' — ' + s.doc.slice(0, 140) : ''}`).join('\n') + '\n</most_connected_code>');
+  if (degree.length) parts.push('<most_connected_code>\n' + escapeTags(degree.map(({ s, d }) => `${s.file}:${s.line} ${s.kind} ${s.name} (links: ${d})${s.doc ? ' — ' + s.doc.slice(0, 140) : ''}`).join('\n')) + '\n</most_connected_code>');
   const edges = new Map();
   for (const f of index.files) for (const i of f.imports) {
     const a = f.path.split('/').slice(0, -1).join('/') || '.';
     const b = i.split('/').slice(0, -1).join('/') || '.';
     if (a !== b) edges.set(`${a} -> ${b}`, (edges.get(`${a} -> ${b}`) || 0) + 1);
   }
-  if (edges.size) parts.push('<folder_dependencies>\n' + [...edges].sort((a, b) => b[1] - a[1]).slice(0, 40).map(([k, n]) => `${k} (${n})`).join('\n') + '\n</folder_dependencies>');
+  if (edges.size) parts.push('<folder_dependencies>\n' + escapeTags([...edges].sort((a, b) => b[1] - a[1]).slice(0, 40).map(([k, n]) => `${k} (${n})`).join('\n')) + '\n</folder_dependencies>');
   if (index.graph?.communities?.length) {
-    parts.push('<modules source="graphify communities: clusters of tightly connected code">\n' + index.graph.communities.slice(0, 20).map((c) => `module ${c.label || c.id}: ${c.files.slice(0, 6).join(', ')}${c.members.length ? ` | key code: ${c.members.slice(0, 8).join(', ')}` : ''}`).join('\n') + '\n</modules>');
+    parts.push('<modules source="graphify communities: clusters of tightly connected code">\n' + escapeTags(index.graph.communities.slice(0, 20).map((c) => `module ${c.label || c.id}: ${c.files.slice(0, 6).join(', ')}${c.members.length ? ` | key code: ${c.members.slice(0, 8).join(', ')}` : ''}`).join('\n')) + '\n</modules>');
   }
   const adrs = index.docs.filter((d) => d.adr);
   let used = parts.join('').length;
   for (const d of adrs.length ? adrs : index.docs.slice(0, 8)) {
-    const block = `<doc file="${d.file}"${d.adr ? ' type="architecture-decision"' : ''}>\n${d.text}\n</doc>`;
+    const block = `<doc file="${escapeAttr(d.file)}"${d.adr ? ' type="architecture-decision"' : ''}>\n${escapeTags(d.text)}\n</doc>`;
     if (used + block.length > budget) break;
     used += block.length;
     parts.push(block);

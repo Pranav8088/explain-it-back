@@ -1,5 +1,6 @@
 // Fast, deterministic bug "signals": patterns that are often real bugs. No AI involved.
 // They are leads, not verdicts: the bug-hunting prompt asks the model to confirm or dismiss each one.
+import { escapeTags } from './escape.js';
 
 export const SIGNALS = [
   { id: 'empty-catch', severity: 'medium', title: 'Error is caught and silently ignored', re: /catch\s*(\([^)]*\))?\s*\{\s*\}|except[^:\n]*:\s*(#.*)?\n\s*pass\b|rescue\s*(=>\s*\w+)?\s*\n\s*end\b/ },
@@ -48,5 +49,5 @@ export function scanSignals(chunks, { onlyLines } = {}) {
 
 export function formatSignals(signals) {
   if (!signals.length) return '';
-  return '<static_signals note="pattern matches, not verdicts: confirm or dismiss each">\n' + signals.map((s) => `${s.file}:${s.line} [${s.severity}] ${s.id}: ${s.title}\n    ${s.code}`).join('\n') + '\n</static_signals>';
+  return '<static_signals note="pattern matches, not verdicts: confirm or dismiss each">\n' + escapeTags(signals.map((s) => `${s.file}:${s.line} [${s.severity}] ${s.id}: ${s.title}\n    ${s.code}`).join('\n')) + '\n</static_signals>';
 }

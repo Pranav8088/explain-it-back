@@ -35,7 +35,8 @@ test('retrieveForDev works from a plain question, and in other languages', () =>
   const r = retrieveForDev(index, { question: 'how are welcome emails sent?' });
   assert.match(r.context, /symbol="WelcomeMailer\.send_welcome"/);
   assert.match(r.context, /render_welcome/);
-  assert.equal(search(index, 'zzzz-nothing').length, 0);
+  // Unknown words find nothing. (Both tokens must be nonsense: the demo's own files may contain any real word.)
+  assert.equal(search(index, 'zzqxjv-qqvxzz').length, 0);
 });
 
 test('retrieveForUser returns help docs only: no code, no internals', () => {

@@ -1,6 +1,7 @@
 // "Explain it back" mode: instead of explaining, the assistant asks the learner questions,
 // grades their own-words answers, and corrects misconceptions. Shared by the CLI and the widget.
 // The client (not the model) counts questions, so the quiz always ends after `total` answers.
+import { escapeTags } from './escape.js';
 
 export const QUIZ_RULES = [
   'You are now quizzing a beginner to check that they really understand the material in the tags above. Do not explain it up front.',
@@ -39,5 +40,5 @@ export function quizTurn({ index, total, input }) {
   const next = last
     ? `That was the last question. Grade it, then give my score out of ${total} and the 1-3 things I should review, with line numbers or labels.`
     : `Grade it, then ask question ${index + 1} of ${total}.`;
-  return { message: `My answer to question ${index}:\n<answer>\n${answer}\n</answer>\n${next}`, advance: true, done: last };
+  return { message: `My answer to question ${index}:\n<answer>\n${escapeTags(answer)}\n</answer>\n${next}`, advance: true, done: last };
 }
