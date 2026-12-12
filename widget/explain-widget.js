@@ -21,51 +21,9 @@ const DEV_LENSES = [
   ['improve', 'Improve'], ['bugs', 'Find bugs'], ['flow', 'Trace flow'], ['quiz', 'Quiz me'], ['overview', 'Architecture'],
 ];
 
-const css = `
-:host { all: initial; font-family: system-ui, sans-serif; }
-* { box-sizing: border-box; }
-#fab { position: fixed; right: 20px; bottom: 20px; width: 56px; height: 56px; border-radius: 50%;
-  border: 0; background: #4f46e5; color: #fff; cursor: pointer; box-shadow: 0 4px 14px #0004; z-index: 2147483647; }
-#fab svg { width: 28px; height: 28px; fill: currentColor; }
-#panel { position: fixed; right: 20px; bottom: 88px; width: min(420px, calc(100vw - 40px)); height: min(620px, 78vh);
-  display: flex; flex-direction: column; background: #fff; color: #111; border-radius: 12px;
-  box-shadow: 0 8px 30px #0005; overflow: hidden; z-index: 2147483647; }
-#panel[hidden] { display: none; }
-header { display: flex; align-items: center; gap: 8px; padding: 10px 12px; background: #4f46e5; color: #fff; font-weight: 600; }
-header span { flex: 1; }
-header button { background: none; border: 0; color: #fff; cursor: pointer; font-size: 18px; }
-#modes { display: flex; border: 1px solid #fff8; border-radius: 6px; overflow: hidden; }
-#modes[hidden] { display: none; }
-#modes button { font-size: 12px; padding: 3px 8px; font-weight: 600; }
-#modes button[aria-pressed="true"] { background: #fff; color: #4f46e5; }
-#lenses { display: flex; flex-wrap: wrap; gap: 4px; padding: 6px 8px; border-bottom: 1px solid #eee; background: #fafafa; }
-#lenses[hidden] { display: none; }
-#lenses button { font-size: 12px; border: 1px solid #c7d2fe; background: #eef2ff; color: #3730a3; border-radius: 999px; padding: 3px 9px; cursor: pointer; }
-#target { font-size: 12px; color: #555; padding: 4px 10px; border-bottom: 1px solid #eee; }
-#target[hidden] { display: none; }
-#log { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
-.msg { max-width: 92%; padding: 8px 10px; border-radius: 10px; word-break: break-word; font-size: 14px; line-height: 1.45; }
-.msg p { margin: 0 0 6px; } .msg p:last-child { margin-bottom: 0; }
-.msg ul, .msg ol { margin: 4px 0 6px; padding-left: 20px; }
-.msg pre { background: #111827; color: #e5e7eb; padding: 8px; border-radius: 6px; overflow-x: auto; font-size: 12px; margin: 6px 0; }
-.msg code { font-family: ui-monospace, Consolas, monospace; font-size: 12.5px; background: #0000000d; padding: 0 3px; border-radius: 3px; }
-.msg pre code { background: none; padding: 0; }
-.user { align-self: flex-end; background: #e0e7ff; white-space: pre-wrap; }
-.bot { align-self: flex-start; background: #f3f4f6; }
-.err { align-self: flex-start; background: #fee2e2; white-space: pre-wrap; }
-.sources { margin-top: 6px; padding-top: 6px; border-top: 1px dashed #ccc; font-size: 12px; color: #444; }
-.sources div { font-family: ui-monospace, Consolas, monospace; }
-.thinking { align-self: flex-start; font-size: 13px; color: #666; }
-#settings { padding: 12px; border-bottom: 1px solid #ddd; display: grid; gap: 8px; font-size: 13px; }
-#settings[hidden], #settings [hidden] { display: none; }
-#settings input, #settings select { width: 100%; padding: 6px; }
-footer { display: flex; gap: 6px; padding: 8px; border-top: 1px solid #ddd; }
-footer input { flex: 1; padding: 8px; font-size: 14px; min-width: 0; }
-footer button { border: 1px solid #ccc; background: #fff; border-radius: 8px; cursor: pointer; padding: 0 10px; font-size: 16px; }
-footer button.on { background: #fecaca; }
-footer button[hidden] { display: none; }
-.quiz-on #quiz { background: #ddd6fe; }
-`;
+// All styling lives in widget/explain-widget.css (design tokens, light/dark themes, responsive rules).
+const STYLESHEET = new URL('./explain-widget.css', import.meta.url).href;
+const STATUS_LABEL = { verified: 'verified', inferred: 'inferred', missing: 'missing', unresolved: 'unresolved', not_detected: 'not detected', not_applicable: 'n/a' };
 
 const ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-5 4v-4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z"/></svg>';
 
@@ -106,22 +64,23 @@ class ExplainWidget extends HTMLElement {
     this.settings = this.#load(localStorage, SETTINGS_KEY, {});
     const root = this.attachShadow({ mode: 'open' });
     root.innerHTML = `
-      <style>${css}</style>
-      <button id="fab" aria-label="Open assistant" title="Ask about this page">${ICON}</button>
+      <link rel="stylesheet" href="${STYLESHEET}">
+      <button id="fab" aria-label="Open assistant" aria-expanded="false" aria-controls="panel" title="Ask about this page" hidden>${ICON}</button>
+      <div id="pick-outline" hidden aria-hidden="true"></div>
       <section id="panel" hidden aria-label="Page assistant">
         <header><span>Explain this</span>
           <div id="modes" role="group" aria-label="Mode" hidden>
             <button id="mode-user" aria-pressed="true" title="Help using the app">User</button>
             <button id="mode-dev" aria-pressed="false" title="How the code behind this screen works">Dev</button>
           </div>
-          <button id="gear" aria-label="Settings" title="Settings">⚙</button>
+          <button id="gear" aria-label="Settings" aria-expanded="false" aria-controls="settings" title="Settings">⚙</button>
           <button id="close" aria-label="Close">✕</button></header>
         <div id="settings" hidden>
           <label data-direct>Provider <select id="provider"><option value="anthropic">Anthropic</option><option value="openai">OpenAI</option></select></label>
           <label data-direct>API key <input id="key" type="password" autocomplete="off" placeholder="stored only in this browser"></label>
           <label data-direct>Model <input id="model" placeholder="default"></label>
           <label data-server>Developer token <input id="devtoken" type="password" autocomplete="off" placeholder="unlocks Dev mode"></label>
-          <label><input id="speak" type="checkbox" style="width:auto"> Read answers aloud</label>
+          <label><input id="speak" class="eib-check" type="checkbox"> Read answers aloud</label>
           <button id="save">Save</button>
         </div>
         <div id="lenses" hidden role="toolbar" aria-label="Explain lenses"></div>
@@ -137,9 +96,16 @@ class ExplainWidget extends HTMLElement {
       </section>`;
     const $ = (id) => root.getElementById(id);
     this.$ = $;
+    const sheet = root.querySelector('link[rel="stylesheet"]');
+    const reveal = () => { $('fab').hidden = false; };
+    sheet.addEventListener('load', reveal, { once: true });
+    sheet.addEventListener('error', reveal, { once: true });
+    setTimeout(reveal, 1500);
+    // Keyboard: Escape closes the panel and returns focus to the launcher.
+    $('panel').addEventListener('keydown', (e) => { if (e.key === 'Escape' && !this.picking) { this.#toggle(false); $('fab').focus(); } });
     $('fab').onclick = () => this.#toggle();
     $('close').onclick = () => this.#toggle(false);
-    $('gear').onclick = () => ($('settings').hidden = !$('settings').hidden);
+    $('gear').onclick = () => { $('settings').hidden = !$('settings').hidden; $('gear').setAttribute('aria-expanded', String(!$('settings').hidden)); };
     $('save').onclick = () => this.#saveSettings();
     $('send').onclick = () => this.#submit();
     $('input').onkeydown = (e) => e.key === 'Enter' && this.#submit();
@@ -169,7 +135,8 @@ class ExplainWidget extends HTMLElement {
     this.mode = saved.mode || this.getAttribute('mode') || 'user';
     this.#setQuiz(saved.quiz || null);
     this.msgs = saved.msgs.slice(); // keep them, or the next save would drop the restored history
-    saved.msgs.forEach((m) => this.#render(m.who, m.text, m.sources));
+    saved.msgs.forEach((m) => this.#render(m.who, m.text, m.sources, m.evidence, m.answerId));
+    this.lastAnswerId = saved.lastAnswerId || null;
     this.history = saved.msgs.filter((m) => m.who !== 'err').map((m) => ({ role: m.who === 'user' ? 'user' : 'assistant', content: m.text }));
     if (saved.open) this.#toggle(true);
     if (!saved.msgs.length) this.#say('bot', this.server
@@ -185,11 +152,12 @@ class ExplainWidget extends HTMLElement {
   }
   #persist() {
     try {
-      sessionStorage.setItem(CHAT_KEY, JSON.stringify({ open: !this.$('panel').hidden, msgs: this.msgs.slice(-30), quiz: this.quiz, mode: this.mode }));
+      sessionStorage.setItem(CHAT_KEY, JSON.stringify({ open: !this.$('panel').hidden, msgs: this.msgs.slice(-30), quiz: this.quiz, mode: this.mode, lastAnswerId: this.lastAnswerId }));
     } catch {}
   }
   #toggle(open = this.$('panel').hidden) {
     this.$('panel').hidden = !open;
+    this.$('fab').setAttribute('aria-expanded', String(!!open));
     if (open) this.$('input').focus();
     this.#persist();
   }
@@ -255,7 +223,7 @@ class ExplainWidget extends HTMLElement {
   }
 
   // ---------- rendering ----------
-  #render(who, text, sources) {
+  #render(who, text, sources, evidence, answerId) {
     const d = document.createElement('div');
     d.className = `msg ${who}`;
     d.dataset.who = who;
@@ -272,17 +240,86 @@ class ExplainWidget extends HTMLElement {
       }
       d.append(s);
     }
+    if (who === 'bot' && evidence) d.append(this.#evidence(evidence, answerId));
     this.$('log').append(d);
     this.$('log').scrollTop = this.$('log').scrollHeight;
   }
-  #say(who, text, sources) {
-    this.msgs.push({ who, text, ...(sources?.length ? { sources: sources.slice(0, 8) } : {}) });
-    this.#render(who, text, sources);
+  #say(who, text, sources, evidence, answerId) {
+    const ev = evidence ? compactEvidence(evidence) : null;
+    this.msgs.push({ who, text, ...(sources?.length ? { sources: sources.slice(0, 8) } : {}), ...(ev ? { evidence: ev } : {}), ...(answerId ? { answerId } : {}) });
+    this.#render(who, text, sources, ev, answerId);
     this.#persist();
     if (who === 'bot' && this.settings.speak && 'speechSynthesis' in window) {
       speechSynthesis.cancel();
       speechSynthesis.speak(new SpeechSynthesisUtterance(text.replace(/[*`#]/g, '')));
     }
+  }
+  /** Confidence, flow coverage, gaps and the citation check, built with DOM nodes only (never HTML strings). */
+  #evidence(ev, answerId) {
+    const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
+    const badge = (status, text) => el('span', `badge badge--${status}`, text);
+    const box = el('div', 'evidence');
+    box.setAttribute('aria-label', 'Evidence for this answer');
+    const head = el('div', 'evidence-row');
+    if (ev.reused) head.append(badge('reused', 'reused verified answer'));
+    else if (ev.status) head.append(badge(ev.status, ev.status));
+    if (ev.confidence?.level) head.append(badge(ev.confidence.level, `confidence: ${ev.confidence.level}`));
+    if (ev.citations) head.append(badge(ev.citations.status, `citations: ${ev.citations.valid}/${ev.citations.total}`));
+    if (head.childNodes.length) box.append(head);
+    if (ev.coverage?.stages?.length) {
+      const row = el('div', 'evidence-row');
+      row.append(el('span', null, 'Flow:'));
+      for (const s of ev.coverage.stages.filter((x) => x.status !== 'not_applicable')) {
+        const b = badge(s.status, `${s.label}: ${STATUS_LABEL[s.status] || s.status}`);
+        if (s.note) b.title = s.note;
+        row.append(b);
+      }
+      box.append(row);
+    }
+    // Citations that do not point at the evidence are shown as unverified, never as sources.
+    const bad = (ev.citations?.list || []).filter((c) => c.status !== 'valid');
+    if (bad.length) {
+      const d = el('details', 'unverified-citations');
+      d.append(el('summary', null, `${bad.length} citation${bad.length === 1 ? '' : 's'} not verified`));
+      const ul = el('ul');
+      for (const c of bad) ul.append(el('li', null, `${c.text} — ${c.status === 'invalid' ? 'does not exist' : 'not in the evidence'}`));
+      d.append(ul);
+      box.append(d);
+    }
+    if (ev.gaps?.length) {
+      const d = el('details');
+      d.append(el('summary', null, `Not found or uncertain (${ev.gaps.length})`));
+      const ul = el('ul');
+      for (const g of ev.gaps) ul.append(el('li', null, g));
+      d.append(ul);
+      box.append(d);
+    }
+    if (answerId && this.server && this.mode === 'dev') {
+      const actions = el('div', 'evidence-actions');
+      const verdict = (v) => async (e) => {
+        for (const b of actions.querySelectorAll('button[data-verdict]')) b.disabled = true;
+        try {
+          const res = await fetch(`${this.server}/feedback`, { method: 'POST', headers: this.#headers(), body: JSON.stringify({ answerId, verdict: v }) });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+          this.#say('bot', data.ok ? (v === 'confirm' ? 'Thanks: this answer is now verified knowledge and will be reused while its code is unchanged.' : 'Thanks: this answer will not be reused.') : `Not marked verified: ${data.reason}`);
+        } catch (err) {
+          for (const b of actions.querySelectorAll('button[data-verdict]')) b.disabled = false;
+          this.#say('err', String(err.message || err));
+        }
+        e.target.blur();
+      };
+      if (!ev.reused) {
+        const ok = el('button', null, '👍 Correct'); ok.dataset.verdict = 'confirm'; ok.title = 'Mark as verified (only if its citations check out)'; ok.onclick = verdict('confirm');
+        const no = el('button', null, '👎 Wrong'); no.dataset.verdict = 'reject'; no.title = 'Never reuse this answer'; no.onclick = verdict('reject');
+        actions.append(ok, no);
+      }
+      const gaps = el('button', null, "What's missing?");
+      gaps.onclick = () => this.send('What did you not find?');
+      actions.append(gaps);
+      box.append(actions);
+    }
+    return box;
   }
   #thinking(on) {
     this.$('log').querySelector('.thinking')?.remove();
@@ -318,9 +355,10 @@ class ExplainWidget extends HTMLElement {
     }
     this.history.push({ role: 'user', content: text });
     try {
-      const { text: answer, sources } = await this.#ask({ messages: this.history.slice(-10), lens: this.lens || 'explain' });
+      const { text: answer, sources, evidence, answerId } = await this.#ask({ messages: this.history.slice(-10), lens: this.lens || 'explain' });
       this.history.push({ role: 'assistant', content: answer });
-      this.#say('bot', answer, sources);
+      if (answerId) this.lastAnswerId = answerId;
+      this.#say('bot', answer, sources, evidence, answerId);
     } catch (e) {
       this.history.pop();
       this.#say('err', String(e.message || e));
@@ -347,11 +385,11 @@ class ExplainWidget extends HTMLElement {
         const res = await fetch(`${this.server}/${route}`, {
           method: 'POST',
           headers: this.#headers(),
-          body: JSON.stringify({ mode: this.mode, lens, messages, page: this.#page(), element: this.selected ? describeElement(this.selected) : undefined, focus }),
+          body: JSON.stringify({ mode: this.mode, lens, messages, page: this.#page(), element: this.selected ? describeElement(this.selected) : undefined, focus, lastAnswerId: this.lastAnswerId || undefined }),
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
-        return { text: data.text ?? '', sources: data.sources || [] };
+        return { text: data.text ?? '', sources: data.sources || [], evidence: data.evidence || null, answerId: data.answerId || null };
       }
       const provider = this.settings.provider || this.getAttribute('provider') || 'anthropic';
       const text = await ask({
@@ -455,18 +493,19 @@ class ExplainWidget extends HTMLElement {
     this.#say('bot', this.mode === 'dev'
       ? 'Click any element on the page. Then choose a lens above, or I will explain the code behind it. Press Esc to cancel.'
       : 'Click any element on the page and I will explain it. Press Esc to cancel.');
-    let prev = null;
-    let prevOutline = '';
-    const clear = () => { if (prev) prev.style.outline = prevOutline; prev = null; };
+    const outline = this.$('pick-outline');
+    this.picking = true;
+    const clear = () => { outline.hidden = true; };
     const over = (e) => {
-      if (e.target === this) return;
-      clear();
-      prev = e.target;
-      prevOutline = prev.style.outline;
-      prev.style.outline = '2px solid #4f46e5';
+      if (e.target === this) return clear();
+      const r = e.target.getBoundingClientRect();
+      // Geometry is the only thing set from script: as custom properties the stylesheet reads.
+      for (const [k, v] of [['--eib-pick-x', r.left], ['--eib-pick-y', r.top], ['--eib-pick-w', r.width], ['--eib-pick-h', r.height]]) outline.style.setProperty(k, `${Math.round(v)}px`);
+      outline.hidden = false;
     };
     const stop = () => {
       clear();
+      this.picking = false;
       document.removeEventListener('mouseover', over, true);
       document.removeEventListener('click', click, true);
       document.removeEventListener('keydown', key, true);
@@ -492,3 +531,15 @@ class ExplainWidget extends HTMLElement {
 
 if (!customElements.get('explain-widget')) customElements.define('explain-widget', ExplainWidget);
 export { ExplainWidget };
+
+/** What is kept of an answer's evidence in the chat history (sessionStorage): small, display-only. */
+function compactEvidence(ev) {
+  return {
+    status: ev.status || null,
+    reused: !!ev.reused,
+    confidence: ev.confidence ? { level: ev.confidence.level } : null,
+    citations: ev.citations ? { status: ev.citations.status, valid: ev.citations.valid, total: (ev.citations.valid || 0) + (ev.citations.outside || 0) + (ev.citations.invalid || 0), list: (ev.citations.list || []).filter((c) => c.status !== 'valid').slice(0, 8) } : null,
+    coverage: ev.coverage ? { stages: (ev.coverage.stages || []).map((s) => ({ label: s.label, status: s.status, note: s.note || '' })) } : null,
+    gaps: (ev.gaps || []).map((g) => (typeof g === 'string' ? g : g.text)).filter(Boolean).slice(0, 10),
+  };
+}
