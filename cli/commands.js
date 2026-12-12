@@ -3,7 +3,7 @@ import http from 'node:http';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { createStaticHandler } from '../server/static-files.js';
-import { buildIndex, skipPath } from '../src/indexer/build.js';
+import { INDEX_VERSION, buildIndex, skipPath } from '../src/indexer/build.js';
 import { findGraph, mergeGraphFile, runGraphify } from '../src/indexer/graphify.js';
 import { retrieveForDev, overviewContext } from '../src/retrieve.js';
 import { LENSES, devSystemPrompt, overviewSystemPrompt } from '../src/prompts.js';
@@ -12,8 +12,11 @@ import { createExplainHandler, llmFromEnv } from '../server/explain-server.js';
 import { execFileSync as run } from 'node:child_process';
 import { existsSync, statSync } from 'node:fs';
 import { languageFor } from '../src/indexer/languages.js';
-import { extractSymbols, redact } from '../src/indexer/extract.js';
+import { extractSymbols } from '../src/indexer/extract.js';
+import { redact, redactDiff, redactPrompt } from '../src/redact.js';
+import { escapeAttr, escapeTags } from '../src/escape.js';
 import { formatSignals, scanSignals } from '../src/signals.js';
+import { KnowledgeEngine, contextProfile, hasKnowledge, openKnowledge } from '../src/knowledge/index.js';
 
 export const DEFAULT_INDEX = '.explain/index.json';
 
@@ -21,11 +24,11 @@ export const DEFAULT_INDEX = '.explain/index.json';
  * @param {boolean|'auto'} [graphify]  true: build the graphify graph first; 'auto': use one if the repo has it; false: never
  * @param {string} [graph]             explicit path to a graphify graph.json
  */
-export function cmdIndex({ dir = '.', out, noSource = false, maxFiles = 5000, graphify = 'auto', graph, log = console.log }) {
+export function cmdIndex({ dir = '.', out, noSource = false, maxFiles = 5000, graphify = 'auto', graph, helpDocs, log = console.log }) {
   const root = resolve(dir);
   const outPath = resolve(out || join(root, DEFAULT_INDEX));
   const t = Date.now();
-  const index = buildIndex(root, { includeSource: !noSource, maxFiles, log });
+  const index = buildIndex(root, { includeSource: !noSource, maxFiles, log, helpDocs });
   let graphPath = graph ? resolve(graph) : null;
   if (!graphPath && graphify === true) graphPath = runGraphify(root, { log });
   else if (!graphPath && graphify !== false) graphPath = findGraph(root);
@@ -41,6 +44,9 @@ export function cmdIndex({ dir = '.', out, noSource = false, maxFiles = 5000, gr
   const langs = Object.entries(index.stats.languages).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k} ${v}`).join(', ');
   log(`Indexed ${index.stats.files} files (${langs}) in ${((Date.now() - t) / 1000).toFixed(1)}s`);
   log(`  ${index.stats.symbols} functions/classes, ${index.calls.length} call links, ${index.routes.length} routes, ${index.clientCalls.length} frontend->API calls, ${index.docs.length} doc sections`);
+  log(index.stats.helpDocs
+    ? `  user mode may quote ${index.stats.helpDocs} help doc${index.stats.helpDocs === 1 ? '' : 's'} (${index.helpDocs.join(', ')}); all other docs are developer-only`
+    : `  user mode has no help docs: none match ${index.helpDocs.join(', ')} (add docs/help/, or list them in explain.config.json "helpDocs")`);
   if (merged) log(merged);
   log(`  wrote ${outPath}${noSource ? ' (no source code: user mode only)' : ''}`);
   let ignored = false;
@@ -63,13 +69,31 @@ function llmOrThrow() {
   return llm;
 }
 
-export async function cmdAsk({ question, indexPath, lens = 'explain', dryRun, model }) {
+export async function cmdAsk({ question, indexPath, lens = 'explain', dryRun, model, knowledge = true, fresh = false, log = () => {} }) {
   if (!question) throw new Error('Usage: explain ask "how does checkout work?"');
   if (!LENSES[lens] || lens === 'quiz') throw new Error(`--lens must be one of: ${Object.keys(LENSES).filter((l) => l !== 'quiz').join(', ')}`);
+  // With a knowledge graph next to the index (explain index builds one on Node >= 22.5), answer from it.
+  const kdir = dirname(resolve(indexPath || DEFAULT_INDEX));
+  if (knowledge && lens !== 'bugs' && KnowledgeEngine.available() && hasKnowledge(kdir)) {
+    const engine = openKnowledge({ dir: kdir, root: dirname(kdir) });
+    try {
+      const llm = dryRun ? llmFromEnv() : llmOrThrow();
+      const profile = contextProfile(llm || {});
+      const systemFor = (context) => devSystemPrompt({ context, lens });
+      if (dryRun) {
+        const pkg = engine.retrieve({ question, lens, budgetTokens: profile.budgetTokens });
+        const { context, rules } = engine.prompt(pkg, { style: profile.style });
+        return redact(`SYSTEM:\n${systemFor(context)}\n\n${rules}\n\nUSER:\n${question}`);
+      }
+      const askFn = ({ system, messages, maxTokens }) => ask(redactPrompt({ ...llm, model: model || llm.model, system, messages, maxTokens }));
+      const r = await engine.answer({ question, lens, askFn, systemFor, profile, fresh, model: model || llm.model });
+      return formatAnswer(r);
+    } finally { engine.close(); }
+  }
   const index = loadIndex(indexPath);
   const r = retrieveForDev(index, { question });
   const system = devSystemPrompt({ context: r.context, lens });
-  if (dryRun) return `SYSTEM:\n${system}\n\nUSER:\n${question}`;
+  if (dryRun) return redact(`SYSTEM:\n${system}\n\nUSER:\n${question}`); // exactly what ask() would send
   const llm = llmOrThrow();
   const text = await ask({ ...llm, model: model || llm.model, system, messages: [{ role: 'user', content: question }], maxTokens: 1800 });
   return text + (r.sources.length ? '\n\nSources:\n' + r.sources.map((s) => `  ${s.file}:${s.line}  ${s.name || ''}`).join('\n') : '');
@@ -79,7 +103,7 @@ export async function cmdOverview({ indexPath, dryRun, model }) {
   const index = loadIndex(indexPath);
   const { context } = overviewContext(index);
   const system = overviewSystemPrompt({ context });
-  if (dryRun) return `SYSTEM:\n${system}`;
+  if (dryRun) return redact(`SYSTEM:\n${system}`);
   const llm = llmOrThrow();
   return ask({ ...llm, model: model || llm.model, system, messages: [{ role: 'user', content: 'Give me the architecture overview.' }], maxTokens: 2000 });
 }
@@ -196,7 +220,7 @@ function fileContext(root, files, { budget = 26000 } = {}) {
     for (const r of ranges) { const last = merged.at(-1); if (last && r[0] <= last[1] + 1) { last[1] = Math.max(last[1], r[1]); last[2] = last[2] || r[2]; } else merged.push([...r]); }
     const blocks = merged.map(([a, b, name]) => {
       const code = all.slice(a - 1, b);
-      return { a, name, code, text: `<code file="${file}" lines="${a}-${b}"${name ? ` symbol="${name}"` : ''}${lines ? ` changed_lines="${lineRanges([...lines].filter((l) => l >= a && l <= b))}"` : ''}>\n${numberedFrom(code, a)}\n</code>` };
+      return { a, name, code, text: `<code file="${escapeAttr(file)}" lines="${a}-${b}"${name ? ` symbol="${escapeAttr(name)}"` : ''}${lines ? ` changed_lines="${lineRanges([...lines].filter((l) => l >= a && l <= b))}"` : ''}>\n${escapeTags(numberedFrom(code, a))}\n</code>` };
     });
     const size = blocks.reduce((n, b) => n + b.text.length, 0);
     // A file goes whole into a pass, or waits for the next one. Only a file bigger than a whole pass is cut.
@@ -229,14 +253,15 @@ function bugPass(root, files, { index, only, diffSections, budget }) {
   if (!fc.parts.length) return null;
   const parts = [...fc.parts];
   const shownFiles = new Set(fc.sources.map((s) => s.file));
-  const diff = [...shownFiles].map((f) => diffSections?.get(f)).filter(Boolean).join('\n');
-  if (diff) parts.push(`<diff>\n${diff.length > 15000 ? diff.slice(0, 15000) + '\n…[truncated]' : diff}\n</diff>`);
+  // The raw diff carries the same secrets as the code (often the very key that was just added): redact it too.
+  const diff = redactDiff([...shownFiles].map((f) => diffSections?.get(f)).filter(Boolean).join('\n'));
+  if (diff) parts.push(`<diff>\n${escapeTags(diff.length > 15000 ? diff.slice(0, 15000) + '\n…[truncated]' : diff)}\n</diff>`);
   // Who calls the changed code (from the index): what else could break.
   if (index && fc.names.length) {
     const byId = new Map(index.symbols.map((s) => [s.id, s]));
     const wanted = new Set(index.symbols.filter((s) => fc.names.includes(s.name)).map((s) => s.id));
     const callers = index.calls.filter(([, b]) => wanted.has(b)).map(([a, b]) => `${byId.get(a)?.name} (${byId.get(a)?.file}:${byId.get(a)?.line}) calls ${byId.get(b)?.name}`);
-    if (callers.length) parts.push(`<callers_of_changed_code>\n${[...new Set(callers)].slice(0, 30).join('\n')}\n</callers_of_changed_code>`);
+    if (callers.length) parts.push(`<callers_of_changed_code>\n${escapeTags([...new Set(callers)].slice(0, 30).join('\n'))}\n</callers_of_changed_code>`);
   }
   const sig = formatSignals(scanSignals(fc.chunks, { onlyLines: only }));
   if (sig) parts.push(sig);
@@ -303,7 +328,7 @@ export async function cmdBugs({ target, base, indexPath, dryRun, failOn, passes 
   const cut = partial.length ? `\n\nOnly partly checked (file too big for one pass): ${partial.join(', ')}` : '';
   if (dryRun) {
     return jobs
-      .map((j, i) => `${jobs.length > 1 ? `===== pass ${i + 1} of ${jobs.length} =====\n` : ''}SYSTEM:\n${devSystemPrompt({ context: j.context, lens: 'bugs' })}\n\nUSER:\n${j.question}`)
+      .map((j, i) => `${jobs.length > 1 ? `===== pass ${i + 1} of ${jobs.length} =====\n` : ''}${redact(`SYSTEM:\n${devSystemPrompt({ context: j.context, lens: 'bugs' })}\n\nUSER:\n${j.question}`)}`)
       .join('\n\n') + tail + cut;
   }
   let call = askFn;
@@ -313,7 +338,8 @@ export async function cmdBugs({ target, base, indexPath, dryRun, failOn, passes 
   }
   const answers = [];
   for (const [i, j] of jobs.entries()) {
-    const text = await call({ system: devSystemPrompt({ context: j.context, lens: 'bugs' }), messages: [{ role: 'user', content: j.question }] });
+    // Redacted here as well as in ask(), so a replacement askFn never sees secrets either.
+    const text = await call(redactPrompt({ system: devSystemPrompt({ context: j.context, lens: 'bugs' }), messages: [{ role: 'user', content: j.question }] }));
     const checked = j.sources.length ? '\n\nChecked:\n' + j.sources.slice(0, 15).map((s) => `  ${s.file}:${s.line}  ${s.name || ''}`).join('\n') : '';
     answers.push((jobs.length > 1 ? `## Part ${i + 1} of ${jobs.length}\n\n` : '') + text + checked);
   }
@@ -439,6 +465,8 @@ export async function cmdDoctor({ dir = '.', indexPath, ping = false, log = cons
     if (behind) warn(`Index is ${behind} commit${behind === 1 ? '' : 's'} behind HEAD`, 'run: explain index   (or add it to a git hook / CI)');
     else if (days > 14) warn(`Index is ${Math.round(days)} days old`, 'run: explain index');
     if (!index.includeSource) warn('Index has no source code (--no-source): only user mode will work');
+    if ((index.version || 1) < INDEX_VERSION) warn('Index was built by an older version: user mode gets no help docs until it is rebuilt', 'run: explain index');
+    else if (!index.stats.helpDocs) warn(`User mode has no help docs (none match ${(index.helpDocs || []).join(', ')})`, 'add docs/help/, or list your user docs in explain.config.json "helpDocs"');
     if (index.graph) ok(`graphify graph merged: ${index.graph.stats.added} extra symbols, ${index.graph.stats.calls} extra calls, ${index.graph.communities.length} modules`);
   }
   const g = graphifyCommand();
@@ -468,3 +496,106 @@ export async function cmdDoctor({ dir = '.', indexPath, ping = false, log = cons
   if (problems) process.exitCode = 1;
   return problems;
 }
+
+// ---------------- knowledge engine: persistent graph + question memory ----------------
+
+/** Terminal rendering of an engine answer: text, sources, coverage, confidence, citation check, how to verify. */
+export function formatAnswer(r) {
+  const out = [r.text];
+  const ev = r.evidence || {};
+  if (ev.deterministic) return r.text;
+  if (ev.reused) out.push('', `(${ev.reused.note} Verified ${ev.reused.verifiedAt}.)`);
+  if (r.sources?.length) out.push('', 'Sources:', ...r.sources.slice(0, 15).map((s) => `  ${s.file}:${s.line}  ${s.name || ''}`));
+  if (ev.coverage) {
+    const mark = { verified: 'verified', inferred: 'inferred', missing: 'MISSING', unresolved: 'UNRESOLVED', not_detected: 'not detected', not_applicable: 'n/a' };
+    out.push('', 'Coverage: ' + ev.coverage.stages.filter((s) => s.status !== 'not_applicable').map((s) => `${s.label} ${mark[s.status] || s.status}`).join(' · '));
+  }
+  const gaps = (ev.gaps || []).filter((g) => g.type !== 'note');
+  if (gaps.length) out.push('', 'Not found / uncertain:', ...gaps.slice(0, 8).map((g) => `  - ${g.text}`));
+  if (ev.citations) {
+    const c = ev.citations;
+    const bad = (c.list || []).filter((x) => x.status !== 'valid');
+    out.push('', `Citations: ${c.valid}/${c.valid + c.outside + c.invalid} point at the evidence${bad.length ? ` — NOT verified: ${bad.map((x) => `${x.text} (${x.status.replace('_', ' ')})`).join(', ')}` : ''}`);
+  }
+  if (ev.confidence) out.push(`Confidence: ${ev.confidence.level} (${ev.confidence.reasons?.join('; ') || ev.confidence.score})`);
+  if (r.answerId && !ev.reused) out.push(`Answer #${r.answerId} is unverified. If it is right: explain knowledge verify ${r.answerId}`);
+  return out.join('\n');
+}
+
+/**
+ * Builds or updates .explain/knowledge.db (incremental by default). Returns null when this Node has no node:sqlite.
+ * @param {{dir?: string, indexPath?: string, full?: boolean, maxFiles?: number, graph?: string|false|null}} o
+ */
+export async function cmdKnowledgeBuild({ dir = '.', indexPath, full = false, maxFiles = 200_000, graph = null, log = console.log }) {
+  if (!KnowledgeEngine.available()) { log(`  knowledge graph: skipped. ${KnowledgeEngine.unavailableReason()}`); return null; }
+  const root = resolve(dir);
+  const kdir = dirname(resolve(indexPath || join(root, DEFAULT_INDEX)));
+  const engine = openKnowledge({ dir: kdir, root });
+  try {
+    const s = await engine.build({ full, maxFiles, graph, log: (m) => log(m) });
+    const f = s.files;
+    const prov = Object.entries(s.byProvenance || {}).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k} ${v}`).join(', ');
+    log(`Knowledge graph generation ${s.generation} (${s.mode}${s.noChanges ? ', no changes' : ''}) in ${(s.ms / 1000).toFixed(1)}s`);
+    log(`  files: ${f.indexed} indexed (${f.added} added, ${f.changed} changed, ${f.deleted} deleted, ${f.renamed} renamed, ${f.unchanged} unchanged), ${f.skipped} not indexed`);
+    log(`  ${s.entities} entities, ${s.edges} relationships (${prov || 'none'}); ${s.ambiguous} ambiguous, ${s.unresolved} unresolved`);
+    log(`  embeddings (${s.embeddings.model || 'off'}): ${s.embeddings.computed} computed, ${s.embeddings.cached} reused${s.embeddings.error ? `, unavailable: ${s.embeddings.error}` : ''}`);
+    if (s.staleAnswers) log(`  ${s.staleAnswers} remembered answer(s) became stale because their code changed`);
+    log(`  wrote ${join(kdir, 'knowledge.db')}`);
+    return s;
+  } finally { engine.close(); }
+}
+
+/** Re-indexes incrementally whenever files change (debounced). Resolves when the watcher is closed. */
+export function cmdKnowledgeWatch({ dir = '.', indexPath, log = console.log, debounceMs = 600 }) {
+  const root = resolve(dir);
+  let timer = null;
+  let running = false;
+  let again = false;
+  const run = async () => {
+    if (running) { again = true; return; }
+    running = true;
+    try { await cmdKnowledgeBuild({ dir: root, indexPath, log }); } catch (e) { log(`  knowledge build failed (previous generation kept): ${e.message}`); }
+    running = false;
+    if (again) { again = false; run(); }
+  };
+  const watcher = (require_watch())(root, { recursive: true }, (_, file) => {
+    const f = String(file || '').replace(/\\/g, '/');
+    if (!f || /(^|\/)(\.git|\.explain|node_modules|graphify-out)(\/|$)/.test(f)) return;
+    clearTimeout(timer);
+    timer = setTimeout(run, debounceMs);
+  });
+  log(`Watching ${root} for changes (Ctrl+C to stop)…`);
+  run();
+  return watcher;
+}
+import { watch as fsWatch } from 'node:fs';
+const require_watch = () => fsWatch;
+
+/** explain knowledge <status|gaps|uncertain|unindexed|unexplained|stale|questions|verify|reject|show> */
+export function cmdKnowledge({ sub = 'status', arg, indexPath, answerId, log = console.log }) {
+  if (!KnowledgeEngine.available()) throw new Error(KnowledgeEngine.unavailableReason());
+  const kdir = dirname(resolve(indexPath || DEFAULT_INDEX));
+  if (!hasKnowledge(kdir)) throw new Error(`No knowledge graph in ${kdir}. Run: explain index`);
+  const engine = openKnowledge({ dir: kdir, root: dirname(kdir) });
+  try {
+    const kind = { gaps: 'missing', missing: 'missing', uncertain: 'uncertain', unindexed: 'unindexed', unexplained: 'unexplained', stale: 'stale', status: 'status' }[sub];
+    if (kind) return engine.report(kind, { answerId: answerId ?? (arg ? Number(arg) : undefined) });
+    if (sub === 'verify' || sub === 'reject') {
+      if (!arg) throw new Error(`Usage: explain knowledge ${sub} <answer id>`);
+      const r = engine.feedback(Number(arg), sub === 'verify' ? 'confirm' : 'reject', { by: 'cli' });
+      return r.ok ? `Answer #${arg} is now ${r.status}.` : `Answer #${arg} not promoted: ${r.reason}`;
+    }
+    if (sub === 'questions') {
+      const rows = engine.memory.store.questions(30);
+      return rows.length ? rows.map((q) => `#${q.id}  [${q.last_status || '-'}]  x${q.times_asked}  ${q.text.slice(0, 90)}`).join('\n') : 'No questions yet.';
+    }
+    if (sub === 'show') {
+      const a = engine.memory.store.answer(Number(arg));
+      if (!a) throw new Error(`No answer #${arg}`);
+      const f = engine.memory.freshness(a.id);
+      return [`Answer #${a.id} — ${a.status}, citations ${a.citation_status}, confidence ${a.confidence}`, `Evidence: ${f.fresh ? 'unchanged' : 'CHANGED: ' + f.reasons.join('; ')}`, '', a.text].join('\n');
+    }
+    throw new Error('Usage: explain knowledge status|gaps [id]|uncertain [id]|unindexed|unexplained [id]|stale|questions|show <id>|verify <id>|reject <id>');
+  } finally { engine.close(); }
+}
+

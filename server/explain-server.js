@@ -7,12 +7,14 @@
 import { readFile } from 'node:fs/promises';
 import { readFileSync, statSync } from 'node:fs';
 import { timingSafeEqual, createHash } from 'node:crypto';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ask, defaultModel } from '../src/llm.js';
 import { retrieveForDev, retrieveForUser, overviewContext } from '../src/retrieve.js';
 import { LENSES, devSystemPrompt, overviewSystemPrompt, userSystemPrompt } from '../src/prompts.js';
 import { QUIZ_RULES } from '../src/quiz.js';
+import { redactPrompt } from '../src/redact.js';
+import { KnowledgeEngine, contextProfile, hasKnowledge, openKnowledge } from '../src/knowledge/index.js';
 
 const PKG = fileURLToPath(new URL('../', import.meta.url));
 // Only these files are served to browsers: the widget and the browser-safe modules it imports.
@@ -23,10 +25,17 @@ const STATIC = {
   'src/context.js': 'src/context.js',
   'src/quiz.js': 'src/quiz.js',
   'src/markdown.js': 'src/markdown.js',
+  'src/redact.js': 'src/redact.js',
+  'src/escape.js': 'src/escape.js',
+  'widget/explain-widget.css': 'widget/explain-widget.css',
 };
+const STATIC_TYPES = { '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8' };
 const MAX_BODY = 200_000;
 const MAX_TRACKED_CLIENTS = 10_000;
-const ROUTE_METHODS = { config: ['GET', 'HEAD'], ask: ['POST'], overview: ['POST'] };
+const ROUTE_METHODS = { config: ['GET', 'HEAD'], ask: ['POST'], overview: ['POST'], feedback: ['POST'], knowledge: ['POST'] };
+// Lenses answered by the knowledge engine when there is one. Quiz and bug hunting keep their own context.
+const ENGINE_LENSES = new Set(['explain', 'what', 'how', 'why', 'design', 'improve', 'flow']);
+const REPORTS = new Set(['status', 'missing', 'uncertain', 'unindexed', 'unexplained', 'stale']);
 
 const httpError = (status, message) => Object.assign(new Error(message), { status });
 const own = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
@@ -169,6 +178,9 @@ function cleanPage(p) {
  * @param {boolean} [o.trustProxy]  behind ONE reverse proxy: identify clients by the last X-Forwarded-For entry
  *                                  (the address the proxy saw) instead of the socket address
  * @param {(msg:string, err:Error)=>void} [o.onError]  logs unexpected server errors (default console.error)
+ * @param {object|false} [o.knowledge]  a KnowledgeEngine (src/knowledge), or false to never use one. By default the
+ *                                  knowledge.db next to indexPath is used when it exists (Node >= 22.5).
+ * @param {string} [o.root]         repository root for the knowledge engine (default: the folder above .explain)
  * @returns {(req, res) => Promise<boolean>} resolves true if it handled the request; never rejects
  */
 export function createExplainHandler(o = {}) {
@@ -198,6 +210,22 @@ export function createExplainHandler(o = {}) {
     return index;
   };
 
+  // The knowledge engine (persistent graph + question memory), opened once, lazily. Absent = the JSON index path.
+  let engine = o.knowledge || null;
+  let engineTried = !!engine || o.knowledge === false;
+  const getEngine = () => {
+    if (engineTried) return engine;
+    engineTried = true;
+    try {
+      const dir = o.indexPath ? dirname(o.indexPath) : null;
+      if (dir && KnowledgeEngine.available() && hasKnowledge(dir)) engine = openKnowledge({ dir, root: o.root || dirname(dir) });
+    } catch (e) {
+      try { logError('explain-it-back: the knowledge graph could not be opened; using the JSON index', e); } catch { /* ignore */ }
+    }
+    return engine;
+  };
+  const profile = o.profile || contextProfile(llm || {});
+
   const corsHeaders = o.cors ? { 'access-control-allow-origin': o.cors, 'access-control-allow-headers': 'content-type, x-explain-dev-token', 'access-control-allow-methods': 'GET, POST, OPTIONS', vary: 'origin' } : {};
   const clientKey = (req) => {
     if (o.trustProxy) {
@@ -221,9 +249,10 @@ export function createExplainHandler(o = {}) {
     : dev === 'open'
       ? 'Developer mode on this server only answers requests from this computer, addressed to localhost (no proxies, no other sites).'
       : 'Developer mode needs a valid developer token (⚙ settings).');
+  // Every model call goes through here, so a custom askFn (gateway, test double) also only ever sees redacted text.
   const callModel = async (args) => {
     try {
-      return await askFn(args);
+      return await askFn(redactPrompt(args));
     } catch (e) {
       throw Object.assign(httpError(502, `The AI request failed: ${e.message}`), { cause: e });
     }
@@ -251,24 +280,41 @@ export function createExplainHandler(o = {}) {
 
       if (own(STATIC, route)) {
         const body = await readFile(join(PKG, STATIC[route]));
-        res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-cache', 'x-content-type-options': 'nosniff', ...corsHeaders });
+        res.writeHead(200, { 'content-type': STATIC_TYPES[STATIC[route].slice(STATIC[route].lastIndexOf('.'))] || 'text/plain; charset=utf-8', 'cache-control': 'no-cache', 'x-content-type-options': 'nosniff', ...corsHeaders });
         res.end(req.method === 'HEAD' ? undefined : body);
         return true;
       }
       if (route === 'config') {
         let name = null;
         try { name = getIndex()?.name ?? null; } catch { /* no index yet: the widget still works in user mode */ }
-        send(res, 200, { name, ai: !!askFn, modes: { user: true, dev }, devUnlocked: checkDev(req, key), lenses: Object.fromEntries(Object.entries(LENSES).map(([k, v]) => [k, v.label])) }, corsHeaders);
+        send(res, 200, { name, ai: !!askFn, modes: { user: true, dev }, devUnlocked: checkDev(req, key), knowledge: !!getEngine(), lenses: Object.fromEntries(Object.entries(LENSES).map(([k, v]) => [k, v.label])) }, corsHeaders);
         return true;
       }
       if (perMinute && requests.hit(key) > perMinute) { send(res, 429, { error: 'Too many questions in a minute. Wait a moment and try again.' }, corsHeaders); return true; }
-      if (!askFn) { send(res, 503, { error: 'The assistant has no AI provider configured on the server (set ANTHROPIC_API_KEY, OPENAI_API_KEY or OPENAI_BASE_URL).' }, corsHeaders); return true; }
+      // Gap reports and verification are deterministic: they work without any AI provider.
+      if (!askFn && route !== 'feedback' && route !== 'knowledge') { send(res, 503, { error: 'The assistant has no AI provider configured on the server (set ANTHROPIC_API_KEY, OPENAI_API_KEY or OPENAI_BASE_URL).' }, corsHeaders); return true; }
 
       const body = await readBody(req);
-      const mode = route === 'overview' ? 'dev' : body.mode === 'dev' ? 'dev' : 'user';
+      // overview, feedback and knowledge reports are developer-only, whatever the body says.
+      const mode = route === 'overview' || route === 'feedback' || route === 'knowledge' ? 'dev' : body.mode === 'dev' ? 'dev' : 'user';
       if (mode === 'dev' && !checkDev(req, key)) { send(res, 403, { error: devRefusal() }, corsHeaders); return true; }
       const ix = getIndex();
       const page = cleanPage(body.page);
+
+      // Developer-only: confirm/reject an answer (promotion to verified knowledge), and deterministic gap reports.
+      if (route === 'feedback' || route === 'knowledge') {
+        const kg = getEngine();
+        if (!kg) throw httpError(404, 'This server has no knowledge graph. Run: explain index');
+        if (route === 'feedback') {
+          const verdict = body.verdict === 'confirm' || body.verdict === 'reject' ? body.verdict : null;
+          if (!verdict || !Number.isInteger(Number(body.answerId))) throw httpError(400, 'Send {answerId, verdict: "confirm" | "reject"}.');
+          send(res, 200, kg.feedback(Number(body.answerId), verdict, { by: dev === 'open' ? 'local developer' : 'developer token' }), corsHeaders);
+        } else {
+          const kind = REPORTS.has(body.report) ? body.report : 'status';
+          send(res, 200, { text: kg.report(kind, { answerId: Number.isInteger(Number(body.answerId)) ? Number(body.answerId) : undefined }), report: kind }, corsHeaders);
+        }
+        return true;
+      }
 
       if (route === 'overview') {
         if (!ix) throw httpError(503, 'No code index. Run: explain index');
@@ -283,6 +329,19 @@ export function createExplainHandler(o = {}) {
       const lens = typeof body.lens === 'string' && own(LENSES, body.lens) ? body.lens : 'explain';
       // Retrieval follows what the conversation is about, not just the last reply (e.g. a quiz answer).
       const question = str(body.focus, 1000) || messages.filter((m) => m.role === 'user').at(-1).content;
+
+      const kg = mode === 'dev' && ENGINE_LENSES.has(lens) ? getEngine() : null;
+      if (kg) {
+        const r = await kg.answer({
+          question, messages, element, pageUrl: page?.url, lens, askFn: callModel, profile, model: llm?.model,
+          lastAnswerId: Number.isInteger(Number(body.lastAnswerId)) ? Number(body.lastAnswerId) : undefined,
+          systemFor: (context) => devSystemPrompt({ context, page, lens }),
+        });
+        // One status vocabulary everywhere: valid | outside_evidence | invalid.
+        const citations = (r.evidence.citations?.list || []).map((c) => ({ ref: c.text, status: c.status, reason: c.reason }));
+        send(res, 200, { text: r.text, sources: r.sources, mode, lens, answerId: r.answerId, evidence: r.evidence, citations }, corsHeaders);
+        return true;
+      }
 
       let system;
       let sources = [];
