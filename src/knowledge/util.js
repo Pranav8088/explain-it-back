@@ -25,7 +25,7 @@ export function splitTerms(text, { keepWhole = true, max = 6000 } = {}) {
   return out;
 }
 
-const STOP = new Set('a an the is are was were be been to of in on for and or not it this that these those what how why when where which who whom does do did can could should would will shall i you we my me our your with from by as at about into over explain tell show work works working there here its get gets set use used uses using make made please happen happens happening happened page screen step steps end flow trace whole full code me us they them their if then than so also just only some any all each every via per let lets want need know understand describe walk through'.split(' '));
+const STOP = new Set('a an the is are was were be been to of in on for and or not it this that these those what how why when where which who whom does do did can could should would will shall i you we my me our your with from by as at about into over explain tell show work works working there here its get gets set use used uses using make made please happen happens happening happened page screen step steps end flow trace whole full code me us they them their if then than so also just only some any all each every via per let lets want need know understand describe walk through click clicks clicking clicked press pressed tap tapped button buttons'.split(' '));
 
 /** Question words that carry meaning (stop words and fillers removed). */
 export function queryTerms(text) {

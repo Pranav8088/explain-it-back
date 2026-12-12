@@ -380,21 +380,23 @@ export function extractFacts(path, raw) {
   const isTest = cls.kind === 'test';
   for (const e of callable) {
     if (e.end_line - e.start_line > 2000) continue;
-    const bodyLines = lines.slice(e.start_line, Math.min(e.end_line, e.start_line + 1500)); // skip the signature line
+    // From the signature line on: one-line definitions (`function run() { return go(); }`) call things there too.
+    // The definition's own name on that line is not a call (filtered below).
+    const bodyLines = lines.slice(e.start_line - 1, Math.min(e.end_line, e.start_line + 1500));
     const body = bodyLines.join('\n');
     let n = 0;
-    for (const c of callSites(body, e.start_line + 1)) {
+    for (const c of callSites(body, e.start_line)) {
       if (c.name === e.name && !c.receiver) continue;
       if (++n > MAX_REFS_PER_SYMBOL) break;
       refs.push({ src: e.id, type: isTest ? 'TESTS' : 'CALLS', target_name: c.name, line: c.line, data: { receiver: c.receiver } });
     }
-    for (const d of dataAccess(body, e.start_line + 1)) {
+    for (const d of dataAccess(body, e.start_line)) {
       refs.push({ src: e.id, type: d.type, target_name: d.table, line: d.line, provenance: d.provenance, data: { via: d.via } });
       e.roles.data_access = d.provenance === 'extracted' ? 'extracted' : e.roles.data_access || 'heuristic';
     }
     for (const m of body.matchAll(ENV_RE)) {
       const key = m.slice(1).find(Boolean);
-      refs.push({ src: e.id, type: 'USES', target_name: `env:${key}`, line: e.start_line + 1 + body.slice(0, m.index).split('\n').length - 1, provenance: 'extracted', data: { config: key } });
+      refs.push({ src: e.id, type: 'USES', target_name: `env:${key}`, line: e.start_line + body.slice(0, m.index).split('\n').length - 1, provenance: 'extracted', data: { config: key } });
     }
     if (RESPONSE_RE.test(body)) e.data.sendsResponse = true;
     if (CONSUMES_RE.test(body)) e.data.consumesResponse = true;
