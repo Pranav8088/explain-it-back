@@ -34,6 +34,8 @@ const STATIC = {
 };
 const STATIC_TYPES = { '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8' };
 const MAX_BODY = 200_000;
+// Oversized bodies are read and discarded up to this size so the client gets a clean 413; beyond it, cut off.
+const MAX_DRAIN = 8_000_000;
 const MAX_TRACKED_CLIENTS = 10_000;
 const ROUTE_METHODS = { config: ['GET', 'HEAD'], ask: ['POST'], overview: ['POST'], feedback: ['POST'], knowledge: ['POST'], observe: ['POST'], screen: ['POST'] };
 // Developer-only routes that read or write the knowledge graph and need no AI provider.
@@ -153,12 +155,15 @@ async function readBody(req) {
   try {
     for await (const c of req) {
       size += c.length;
-      if (size > MAX_BODY) throw httpError(413, 'Request too large.');
-      chunks.push(c);
+      // Too large: stop keeping it but keep reading (and discarding) up to a hard cap, so the client receives
+      // the 413. Throwing here would destroy the stream mid-upload, and the client would see a connection reset.
+      if (size > MAX_DRAIN) throw httpError(413, 'Request too large.');
+      if (size <= MAX_BODY) chunks.push(c);
     }
   } catch (e) {
     throw e.status ? e : httpError(400, 'The request body was not received completely.');
   }
+  if (size > MAX_BODY) throw httpError(413, 'Request too large.');
   let body;
   try { body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'); } catch { throw httpError(400, 'Body must be JSON.'); }
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw httpError(400, 'Body must be a JSON object.');
