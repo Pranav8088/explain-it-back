@@ -14,17 +14,17 @@ Branch: `release/0.4.0-validation`. No pushes, no publishing. Owner decisions ar
 | 1 Audit + baseline | COMPLETE (`audit-0.4.md`, this ledger) |
 | 2 Remove User mode | 2a COMPLETE. 2b docked workspace: COMPLETE for Explain, Traces, Status. Not built: Data Flow, API Inspector, Architecture, Project Explorer, Debugger views (see Phase 9) |
 | 3 Rust foundation | COMPLETE for this machine (Windows x64). Linux/macOS: CI job added, NOT YET RUN |
-| 4 Rust indexing | not started (3 is done) |
+| 4 Rust indexing | PARTIAL: tree-sitter JS/TS/TSX symbols, imports, exports, call sites; streaming, cancellable, path-confined; parity tested. NOT the default path (only 1.2x-2.1x faster); no routes, UI facts, call resolution, incremental or knowledge.db writes |
 | 5 Runtime recorder | Node side COMPLETE; browser side COMPLETE for click, fetch, XHR, errors and instrumented app JS (verified in real Chromium) |
 | 6 Browser to backend correlation | COMPLETE for same-origin Node apps: browser click -> fetch -> server route -> service -> repository in ONE trace, verified in real Chromium |
 | 7 Trace storage | COMPLETE for traces: durable SQLite (.explain/traces.db), retention, migrations, recovery, atomic batches, stale-evidence flag. NOT done: vector retrieval over runtime evidence; span<->knowledge-graph entity linking at read time (spans carry file:line; the source route returns the containing indexed symbol, the graph itself is not queried) |
 | 8 Unified harness | COMPLETE for the specified gate; see Phase 8 below for what is and is not covered |
-| 9 Debugger UI | not started |
-| 10 Skills evaluation | not started |
-| 11 Security | not started (new routes get tests as they land) |
-| 12 Performance | not started |
-| 13 Packaging | not started |
-| 14 Acceptance | not started |
+| 9 Debugger UI | PARTIAL: trace tree/detail/source/coverage/stale. Missing: call graph, data-flow, API inspector, success-vs-failure comparison, replay timeline, project explorer |
+| 10 Skills evaluation | DONE as documentation (`skills-evaluation.md`); 5 of 30 verified by search, 25 explicitly unverified |
+| 11 Security | self-review + tests done (`security-review.md`); no independent review |
+| 12 Performance | PARTIAL: measured (`benchmarks.md`); one real optimisation (SQLite ingest 5.7x) |
+| 13 Packaging | PARTIAL: engine packaged with checksum manifest, clean install from the real tarball verified on Windows x64; Linux/macOS CI jobs written, never run; NOT published |
+| 14 Acceptance | PARTIAL: see gap-matrix.md. 270 unit + 8 browser suites + clean install pass; fix/test/verify loop, consent gate, hidden-bug demo missing |
 
 ## Phase 2a: User mode removed (verified)
 Removed: `retrieveForUser`, `stripForUsers`, `userSystemPrompt`, help-doc allowlist (`DEFAULT_HELP_DOCS`, `globToRegExp`,
@@ -112,6 +112,9 @@ Honest limits: runtime-claim detection is heuristic (English, past-tense verbs);
 explanation is correct, only whether its factual claims are supported; the language linter is English-only and light (passive detection is pattern-based); "ASD-STE100" is
 not claimed, the rules are inspired by it; the repair costs one extra model call when it triggers; unverified identifiers are warnings, not removals (library APIs are a
 known false-positive source). Not done: a model-based second reviewer, per-provider tuning, contradiction detection between two different answers.
+
+## Final state (2026-12-14)
+Unit 270 pass / 0 fail / 1 skipped. Browser suites all pass (widget 7, devmode 8, knowledge 7, runtime 4, phase2, composer 8, usability 7, workspace 13). cargo 13 tests pass. Clean install from the tarball passes. Nothing pushed, nothing published. See `gap-matrix.md` for what the new product direction still requires.
 
 ## Blockers
 - None for Rust on this machine. The engine has only been built and run on Windows x64.

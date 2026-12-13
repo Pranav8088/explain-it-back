@@ -16,6 +16,7 @@ pub fn kind(method: &str, diagnostics: bool) -> Kind {
         "hello" | "health" | "cancel" => Kind::Quick,
         // Diagnostics exist so the protocol (timeouts, cancellation, progress, panic isolation) can be tested against
         // the real process. They are not reachable unless the process was started with EXPLAIN_ENGINE_DIAGNOSTICS=1.
+        "index.parse" => Kind::Long,
         "diag.sleep" if diagnostics => Kind::Long,
         "diag.panic" if diagnostics => Kind::Quick,
         _ => Kind::Unknown,
@@ -32,6 +33,7 @@ pub fn run(method: &str, call: &Call, state: &State) -> HandlerResult {
             "inFlight": crate::lock(&state.in_flight).len(),
         })),
         "cancel" => cancel(call, state),
+        "index.parse" => crate::index::parse(call),
         "diag.sleep" => sleep(call),
         "diag.panic" => panic!("diag.panic was requested"),
         other => Err(ErrorBody::new(ErrorCode::UnknownMethod, format!("unknown method \"{other}\""))),
@@ -53,7 +55,7 @@ fn hello(call: &Call, state: &State) -> HandlerResult {
             ));
         }
     }
-    let mut capabilities = vec!["hello", "health", "cancel", "shutdown", "progress"];
+    let mut capabilities = vec!["hello", "health", "cancel", "shutdown", "progress", "index.parse"];
     if state.diagnostics {
         capabilities.extend(["diag.sleep", "diag.panic"]);
     }

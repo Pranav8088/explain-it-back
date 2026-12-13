@@ -1,6 +1,7 @@
 //! The engine core: reads requests, runs them (long ones on their own threads), supports cancellation and a
 //! graceful shutdown, and never lets one bad request take the process down.
 mod handlers;
+mod index;
 mod lines;
 
 pub use lines::{read_line_limited, LineRead};

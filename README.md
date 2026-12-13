@@ -40,7 +40,7 @@ npm install --save-dev explain-it-back && npx explain-it-back init
 
 When something is off, `npx explain doctor` tells you what's wrong and how to fix it: a stale index (including files edited since indexing, whose line numbers may have moved), files the index left out and why (too large, binary, minified), a missing key or provider settings that cannot work, a bad model name (`--ping` tests the AI for real).
 
-Zero runtime dependencies, about 160 kB.
+Zero runtime npm dependencies. The package includes a prebuilt Rust engine for the platforms it was built on (today: Windows x64 only; on other platforms everything runs on the JavaScript implementation, with `explain doctor` saying so). You never need Rust or Cargo to install or run it; a packaged engine is only started if its checksum matches the release manifest.
 
 ## Add it to your app (what `init` sets up)
 

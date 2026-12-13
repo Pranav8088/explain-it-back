@@ -26,6 +26,7 @@
   "scripts": {
     "test": "node test/run-unit.mjs",
     "engine:build": "cargo build --release --locked --manifest-path engine/Cargo.toml",
+    "engine:package": "node scripts/package-engine.mjs",
     "engine:test": "cargo test --locked --manifest-path engine/Cargo.toml",
     "test:e2e": "node test/e2e/widget.e2e.mjs && node test/e2e/devmode.e2e.mjs && node test/e2e/knowledge.e2e.mjs && node test/e2e/runtime.e2e.mjs && node test/e2e/phase2.e2e.mjs && node test/e2e/composer.e2e.mjs && node test/e2e/usability.e2e.mjs && node test/e2e/workspace.e2e.mjs",
     "eval": "node test/eval/knowledge.eval.mjs",
@@ -43,6 +44,7 @@
     "server/",
     "widget/",
     "templates/",
+    "engine/bin/",
     "docs/",
     "README.md",
     "LICENSE",

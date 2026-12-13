@@ -155,6 +155,39 @@ test('[sqlite] a database from a NEWER version is moved aside rather than misrea
   s.close();
 });
 
+test('[sqlite] a database created by an older version is migrated in place: data kept, new writes work', async () => {
+  const d = dir(); const path = join(d, 'traces.db');
+  const old = new DatabaseSync(path);
+  // exactly the version-1 schema, as an earlier build created it
+  old.exec(`CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT); INSERT INTO meta VALUES ('schema_version', '1');
+    CREATE TABLE traces (trace_id TEXT PRIMARY KEY, name TEXT NOT NULL, t0 REAL NOT NULL, dur_ms REAL NOT NULL, spans INTEGER NOT NULL, errors INTEGER NOT NULL, truncated INTEGER NOT NULL DEFAULT 0, sources TEXT NOT NULL, kinds TEXT NOT NULL, requests TEXT NOT NULL, updated_at INTEGER NOT NULL);
+    CREATE TABLE spans (trace_id TEXT NOT NULL, span_id TEXT NOT NULL, parent_id TEXT, kind TEXT NOT NULL, source TEXT NOT NULL, name TEXT NOT NULL, t0 REAL NOT NULL, dur_ms REAL NOT NULL, outcome TEXT NOT NULL, file TEXT, line INTEGER, fn TEXT, location_source TEXT, parent_known INTEGER NOT NULL DEFAULT 1, pid INTEGER, file_hash TEXT, attrs TEXT, error TEXT, args TEXT, ret TEXT, PRIMARY KEY (trace_id, span_id)) WITHOUT ROWID;
+    CREATE TABLE manifests (source TEXT NOT NULL, file TEXT NOT NULL, functions TEXT NOT NULL, skipped TEXT NOT NULL, whole TEXT, seen INTEGER NOT NULL, PRIMARY KEY (source, file)) WITHOUT ROWID;`);
+  const traceId = newTraceId(); const spanId = newSpanId();
+  old.prepare("INSERT INTO traces VALUES (?, 'GET /old', ?, 5, 1, 0, 0, '[\"node\"]', '[\"http.server\"]', '[\"GET /old\"]', ?)").run(traceId, T0, T0);
+  old.prepare("INSERT INTO spans (trace_id, span_id, parent_id, kind, source, name, t0, dur_ms, outcome) VALUES (?, ?, NULL, 'http.server', 'node', 'GET /old', ?, 5, 'ok')").run(traceId, spanId, T0);
+  old.close();
+  const s = createSqliteTraceStore({ path });
+  assert.equal(s.recovered, null, 'an OLD database is upgraded, not set aside');
+  assert.equal(s.stats().schema, 2);
+  assert.equal(s.get(traceId).name, 'GET /old', 'existing data is intact');
+  s.addBatch([span({ traceId, name: 'later child', parentId: spanId, t0: T0 + 1 })]);
+  const t = s.get(traceId);
+  assert.deepEqual([t.name, t.spans], ['GET /old', 2], 'a new write to an old trace folds into its summary and keeps its title');
+  s.close();
+});
+
+test('[sqlite] a trace is titled by its real root (a span with no parent), even if a child arrives first', () => {
+  const s = createSqliteTraceStore({ path: ':memory:' });
+  const traceId = newTraceId(); const root = newSpanId();
+  s.addBatch([span({ traceId, name: 'server work', parentId: root, t0: T0 + 5, kind: 'http.server' })]);
+  assert.equal(s.list()[0].name, 'server work', 'until the root is seen, the earliest span names it');
+  s.addBatch([span({ traceId, spanId: root, name: 'click button#go', parentId: null, t0: T0, kind: 'dom.event', source: 'browser' })]);
+  const t = s.list()[0];
+  assert.deepEqual([t.name, t.spans, t.sources.join('+')], ['click button#go', 2, 'browser+node']);
+  s.close();
+});
+
 test('[sqlite] reopening an existing current-version database does not rebuild it', () => {
   const path = join(dir(), 'traces.db');
   let s = createSqliteTraceStore({ path });

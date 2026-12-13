@@ -44,7 +44,7 @@ export function engineStatus({ env = process.env, resolve = resolveEngineBinary 
  * @returns {Promise<{value: any, via: 'rust'|'js', fallbackReason?: string}>}
  */
 export async function runWithFallback({ method, params, fallback, client = getEngineClient(), ...opts }) {
-  if (!client) return { value: await fallback(), via: 'js', fallbackReason: engineStatus().reason };
+  if (!client) return { value: await fallback(), via: 'js', fallbackReason: engineStatus().reason || 'no engine client was given' };
   try {
     return { value: await client.request(method, params, opts), via: 'rust' };
   } catch (e) {

@@ -56,3 +56,20 @@ jobs:
       - run: cargo test --locked --manifest-path engine/Cargo.toml
       - run: cargo build --release --locked --manifest-path engine/Cargo.toml
       - run: node --test test/unit/engine-protocol.test.mjs test/unit/engine-client.test.mjs test/unit/engine-status.test.mjs
+  package:
+    # The user's path: build the engine for this platform, pack, install the tarball into an empty project, run it.
+    name: clean install (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run engine:package
+      - run: node test/install/clean-install.mjs

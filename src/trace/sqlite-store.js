@@ -12,7 +12,7 @@ import { chmodSync, existsSync, renameSync } from 'node:fs';
 import { openDatabase, transaction } from '../knowledge/sqlite.js';
 import { validateManifest, validateSpan } from './schema.js';
 
-export const TRACE_SCHEMA_VERSION = 1;
+export const TRACE_SCHEMA_VERSION = 2;
 const MAX_BATCH = 2000;
 
 const MIGRATIONS = {
@@ -36,6 +36,12 @@ const MIGRATIONS = {
       source TEXT NOT NULL, file TEXT NOT NULL, functions TEXT NOT NULL, skipped TEXT NOT NULL, whole TEXT, seen INTEGER NOT NULL,
       PRIMARY KEY (source, file)
     ) WITHOUT ROWID;
+  `,
+  // v2: the trace title is maintained incrementally (see fold()): which span named it, and how good a root it is.
+  2: `
+    ALTER TABLE traces ADD COLUMN name_rank INTEGER NOT NULL DEFAULT 1;
+    ALTER TABLE traces ADD COLUMN name_t0 REAL NOT NULL DEFAULT 0;
+    UPDATE traces SET name_t0 = t0;
   `,
 };
 
@@ -83,16 +89,26 @@ export function createSqliteTraceStore({ path, hashes = () => undefined, maxTrac
   let evicted = 0;
   let batches = 0;
 
-  function recompute(traceId, truncatedAdd = 0) {
-    const a = q('SELECT COUNT(*) AS n, MIN(t0) AS t0, MAX(t0 + dur_ms) AS e, SUM(outcome = \'error\') AS errors FROM spans WHERE trace_id = ?').get(traceId);
-    if (!a.n) { q('DELETE FROM traces WHERE trace_id = ?').run(traceId); return; }
-    const root = q('SELECT name FROM spans WHERE trace_id = ? AND (parent_id IS NULL OR parent_id NOT IN (SELECT span_id FROM spans WHERE trace_id = ?)) ORDER BY t0 LIMIT 1').get(traceId, traceId);
-    const sources = q('SELECT DISTINCT source FROM spans WHERE trace_id = ? ORDER BY source').all(traceId).map((r) => r.source);
-    const kinds = q('SELECT DISTINCT kind FROM spans WHERE trace_id = ? ORDER BY kind').all(traceId).map((r) => r.kind);
-    const requests = [...new Set(q("SELECT name FROM spans WHERE trace_id = ? AND kind IN ('http.server','http.client') ORDER BY t0 LIMIT 40").all(traceId).map((r) => r.name))].slice(0, 8);
-    const prev = q('SELECT truncated FROM traces WHERE trace_id = ?').get(traceId);
-    q('INSERT OR REPLACE INTO traces (trace_id, name, t0, dur_ms, spans, errors, truncated, sources, kinds, requests, updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?)')
-      .run(traceId, root?.name || 'trace', a.t0, Math.round((a.e - a.t0) * 1000) / 1000, a.n, a.errors || 0, (prev?.truncated || 0) + truncatedAdd, JSON.stringify(sources), JSON.stringify(kinds), JSON.stringify(requests), clock());
+  /**
+   * Folds what a batch added into the trace's summary row. Incremental on purpose: recomputing from all of a trace's spans
+   * on every batch made ingestion cost grow with trace size (measured: 7.6k spans/s on 5000-span traces).
+   * The title is the earliest span with no parent (the real root); until one arrives, the earliest span that has been seen.
+   */
+  function fold(traceId, a, truncatedAdd) {
+    const prev = q('SELECT * FROM traces WHERE trace_id = ?').get(traceId);
+    const sources = new Set(prev ? jparse(prev.sources, []) : []);
+    const kinds = new Set(prev ? jparse(prev.kinds, []) : []);
+    const requests = prev ? jparse(prev.requests, []) : [];
+    for (const s of a.sources) sources.add(s);
+    for (const k of a.kinds) kinds.add(k);
+    for (const r of a.requests) if (requests.length < 8 && !requests.includes(r)) requests.push(r);
+    const t0 = Math.min(prev ? prev.t0 : Infinity, a.t0);
+    const end = Math.max(prev ? prev.t0 + prev.dur_ms : -Infinity, a.end);
+    // name_rank: 0 = parentless (a real root), 1 = anything else; lower rank wins, then earlier start.
+    const better = !prev || a.nameRank < prev.name_rank || (a.nameRank === prev.name_rank && a.nameT0 < prev.name_t0);
+    q('INSERT OR REPLACE INTO traces (trace_id, name, t0, dur_ms, spans, errors, truncated, sources, kinds, requests, updated_at, name_rank, name_t0) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)')
+      .run(traceId, better ? a.name : prev.name, t0, Math.round((end - t0) * 1000) / 1000, (prev?.spans || 0) + a.n, (prev?.errors || 0) + a.errors, (prev?.truncated || 0) + truncatedAdd,
+        JSON.stringify([...sources].sort()), JSON.stringify([...kinds].sort()), JSON.stringify(requests), clock(), better ? a.nameRank : prev.name_rank, better ? a.nameT0 : prev.name_t0);
   }
 
   function prune() {
@@ -119,7 +135,8 @@ export function createSqliteTraceStore({ path, hashes = () => undefined, maxTrac
       const reject = (why) => { rejected++; reasons[why] = (reasons[why] || 0) + 1; };
       if (!Array.isArray(events)) return { accepted: 0, rejected: 0, reasons: { 'events must be an array': 1 } };
       const current = hashes() || {};
-      const touched = new Map(); // traceId -> truncated count
+      const agg = new Map(); // traceId -> what THIS batch added to it
+      const counts = new Map(); // traceId -> span count so far (read once per trace per batch, not once per span)
       transaction(db, () => {
         for (const raw of events.slice(0, MAX_BATCH)) {
           if (raw?.type === 'manifest') {
@@ -132,15 +149,24 @@ export function createSqliteTraceStore({ path, hashes = () => undefined, maxTrac
           const v = validateSpan(raw);
           if (!v.ok) { reject(v.reason); continue; }
           const s = v.span;
-          if (q('SELECT 1 FROM spans WHERE trace_id = ? AND span_id = ?').get(s.traceId, s.spanId)) { accepted++; continue; } // re-sent batch: idempotent
-          if (q('SELECT COUNT(*) AS n FROM spans WHERE trace_id = ?').get(s.traceId).n >= maxSpansPerTrace) { touched.set(s.traceId, (touched.get(s.traceId) || 0) + 1); reject('trace is full'); continue; }
-          q('INSERT INTO spans (trace_id, span_id, parent_id, kind, source, name, t0, dur_ms, outcome, file, line, fn, location_source, parent_known, pid, file_hash, attrs, error, args, ret) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+          let a = agg.get(s.traceId);
+          if (!a) { a = { n: 0, errors: 0, t0: Infinity, end: -Infinity, sources: new Set(), kinds: new Set(), requests: [], name: s.name, nameRank: 1, nameT0: Infinity, truncated: 0 }; agg.set(s.traceId, a); counts.set(s.traceId, q('SELECT COUNT(*) AS n FROM spans WHERE trace_id = ?').get(s.traceId).n); }
+          if (counts.get(s.traceId) >= maxSpansPerTrace) { a.truncated++; reject('trace is full'); continue; }
+          const r = q('INSERT OR IGNORE INTO spans (trace_id, span_id, parent_id, kind, source, name, t0, dur_ms, outcome, file, line, fn, location_source, parent_known, pid, file_hash, attrs, error, args, ret) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
             .run(s.traceId, s.spanId, s.parentId, s.kind, s.source, s.name, s.t0, s.durMs, s.outcome, s.file ?? null, s.line ?? null, s.fn ?? null, s.locationSource ?? null, s.parentKnown === false ? 0 : 1, s.pid ?? null,
               s.file ? (current[s.file] ?? null) : null, s.attrs ? JSON.stringify(s.attrs) : null, s.error ? JSON.stringify(s.error) : null, s.args ? JSON.stringify(s.args) : null, s.ret ? JSON.stringify(s.ret) : null);
-          if (!touched.has(s.traceId)) touched.set(s.traceId, 0);
           accepted++;
+          if (r.changes === 0) continue; // a re-sent span: already stored (idempotent)
+          counts.set(s.traceId, counts.get(s.traceId) + 1);
+          a.n++;
+          if (s.outcome === 'error') a.errors++;
+          a.t0 = Math.min(a.t0, s.t0); a.end = Math.max(a.end, s.t0 + s.durMs);
+          a.sources.add(s.source); a.kinds.add(s.kind);
+          if ((s.kind === 'http.server' || s.kind === 'http.client') && a.requests.length < 8 && !a.requests.includes(s.name)) a.requests.push(s.name);
+          const rank = s.parentId ? 1 : 0;
+          if (rank < a.nameRank || (rank === a.nameRank && s.t0 < a.nameT0)) { a.name = s.name; a.nameRank = rank; a.nameT0 = s.t0; }
         }
-        for (const [id, trunc] of touched) recompute(id, trunc);
+        for (const [id, a] of agg) if (a.n || a.truncated) { if (a.n) fold(id, a, a.truncated); else q('UPDATE traces SET truncated = truncated + ? WHERE trace_id = ?').run(a.truncated, id); }
       });
       if (events.length > MAX_BATCH) { rejected += events.length - MAX_BATCH; reasons['batch too large'] = events.length - MAX_BATCH; }
       if (++batches % 25 === 0 || accepted > 500) prune();

@@ -163,6 +163,24 @@ test('versionAtLeast compares numerically, not as text', () => {
   assert.equal(versionAtLeast('1.0.0', '0.9.9'), true);
 });
 
+test('a packaged engine is run only if its checksum matches the release manifest', async () => {
+  const { createHash } = await import('node:crypto');
+  const root = mkdtempSync(join(tmpdir(), 'eib-pkgsum-'));
+  const dir = join(root, 'engine', 'bin', 'linux-x64');
+  mkdirSync(dir, { recursive: true });
+  const bin = join(dir, 'explain-engine');
+  writeFileSync(bin, 'genuine engine bytes');
+  const r = (o = {}) => resolveEngineBinary({ env: {}, pkgRoot: root, platform: 'linux', arch: 'x64', ...o });
+  assert.match(r().reason, /no readable manifest/, 'no manifest: not run');
+  const sha = createHash('sha256').update('genuine engine bytes').digest('hex');
+  writeFileSync(join(root, 'engine', 'bin', 'manifest.json'), JSON.stringify({ 'linux-x64': { file: 'linux-x64/explain-engine', sha256: sha, version: 'x' } }));
+  assert.equal(r().source, 'package');
+  writeFileSync(bin, 'tampered bytes');
+  assert.match(r().reason, /does not match its recorded checksum/, 'a changed binary is never executed');
+  writeFileSync(join(root, 'engine', 'bin', 'manifest.json'), '{}');
+  assert.match(r().reason, /no entry for linux-x64/);
+});
+
 test('resolveEngineBinary: off, explicit path, packaged binary, dev build, nothing', () => {
   const root = mkdtempSync(join(tmpdir(), 'eib-pkg-'));
   const none = resolveEngineBinary({ env: {}, pkgRoot: root, platform: 'linux', arch: 'x64' });
@@ -175,6 +193,7 @@ test('resolveEngineBinary: off, explicit path, packaged binary, dev build, nothi
   assert.equal(resolveEngineBinary({ env: {}, pkgRoot: root, platform: 'linux', arch: 'x64' }).source, 'dev-build');
   mkdirSync(join(root, 'engine', 'bin', platformDir('linux', 'x64')), { recursive: true });
   writeFileSync(join(root, 'engine', 'bin', platformDir('linux', 'x64'), exeName('linux')), '');
+  writeFileSync(join(root, 'engine', 'bin', 'manifest.json'), JSON.stringify({ 'linux-x64': { sha256: 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855' } })); // sha256 of the empty file
   assert.equal(resolveEngineBinary({ env: {}, pkgRoot: root, platform: 'linux', arch: 'x64' }).source, 'package', 'the packaged binary wins over a dev build');
   assert.equal(resolveEngineBinary({ env: { EXPLAIN_ENGINE: 'off' }, pkgRoot: root, platform: 'linux', arch: 'x64' }).reason, 'disabled by EXPLAIN_ENGINE=off');
   assert.match(resolveEngineBinary({ env: { EXPLAIN_ENGINE_PATH: join(root, 'nope') }, pkgRoot: root }).reason, /does not exist/);
