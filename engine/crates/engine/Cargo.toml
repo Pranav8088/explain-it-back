@@ -1,0 +1,11 @@
+[package]
+name = "eib-engine"
+description = "Request dispatch, cancellation and lifecycle for the explain-it-back engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+eib-protocol = { path = "../protocol" }
+serde.workspace = true
+serde_json.workspace = true

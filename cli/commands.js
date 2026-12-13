@@ -19,6 +19,7 @@ import { checkCitations } from '../src/citations.js';
 import { escapeAttr, escapeTags } from '../src/escape.js';
 import { formatSignals, scanSignals } from '../src/signals.js';
 import { KnowledgeEngine, contextProfile, hasKnowledge, openKnowledge } from '../src/knowledge/index.js';
+import { engineStatus, getEngineClient, stopEngine } from '../src/engine/index.js';
 
 export const DEFAULT_INDEX = '.explain/index.json';
 
@@ -591,6 +592,19 @@ export async function cmdDoctor({ dir = '.', indexPath, ping = false, log = cons
       if (check.ok) ok(`AI answered (${check.providerName} / ${check.model}): ${check.reply} (${check.latencyMs} ms)`);
       else bad(`AI call failed [${check.kind}]: ${check.message}`, recoveryHintFor(check.kind) || 'check the key, the model name (EXPLAIN_MODEL) and network access');
     }
+  }
+
+  // The Rust engine is optional: everything has a JavaScript path. Report what is true, and test it for real.
+  const eng = engineStatus();
+  if (!eng.available) warn(`Rust engine not in use: ${eng.reason}`, 'optional: the JavaScript implementation handles everything; to build it, install Rust and run: npm run engine:build');
+  else {
+    try {
+      const client = getEngineClient();
+      const h = await client.health();
+      ok(`Rust engine ${client.info.engine.version} (protocol ${client.info.protocol}, ${eng.source}) is healthy, pid ${h.pid}`);
+    } catch (e) {
+      warn(`Rust engine found but not usable: ${e.message}`, 'the JavaScript implementation is used instead; rebuild with: npm run engine:build');
+    } finally { await stopEngine(); }
   }
 
   if (process.env.EXPLAIN_DEV_TOKEN || readDevToken(root)) ok('Developer token configured');

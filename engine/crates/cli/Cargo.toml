@@ -1,0 +1,14 @@
+[package]
+name = "explain-engine"
+description = "The explain-it-back intelligence engine process (NDJSON over stdin/stdout)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "explain-engine"
+path = "src/main.rs"
+
+[dependencies]
+eib-protocol = { path = "../protocol" }
+eib-engine = { path = "../engine" }

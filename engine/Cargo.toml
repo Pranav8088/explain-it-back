@@ -1,0 +1,20 @@
+[workspace]
+members = ["crates/protocol", "crates/engine", "crates/cli"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+# A panic inside one request is caught and answered as an `internal` error; it must unwind, not abort the engine.
+panic = "unwind"

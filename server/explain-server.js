@@ -15,6 +15,7 @@ import { LENSES, devSystemPrompt, overviewSystemPrompt } from '../src/prompts.js
 import { redact, redactPrompt } from '../src/redact.js';
 import { checkCitations } from '../src/citations.js';
 import { KnowledgeEngine, contextProfile, hasKnowledge, openKnowledge } from '../src/knowledge/index.js';
+import { engineStatus } from '../src/engine/index.js';
 import { configProblemKind, llmFromEnv, llmProblem, providerReadiness, recoveryHintFor } from '../src/provider.js';
 
 export { llmFromEnv, llmProblem };
@@ -351,6 +352,8 @@ export function createExplainHandler(o = {}) {
             ai: aiReadiness,
             index: { ready: !!ix, ...(devUnlocked && ix?.stats ? { files: ix.stats.files, symbols: ix.stats.symbols } : {}) },
             knowledge: { ready: !!eng, available: KnowledgeEngine.available() },
+            // Where the Rust engine stands, for the status panel. The reason can name a local path: unlocked callers only.
+            engine: devUnlocked ? engineStatus() : undefined,
           },
         }, corsHeaders);
         return true;

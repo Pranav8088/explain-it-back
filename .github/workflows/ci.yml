@@ -37,3 +37,22 @@ jobs:
       - run: npx playwright install --with-deps chromium
       - run: npm run test:e2e
       - run: npm run eval
+  engine:
+    # The Rust engine: its own unit tests, then the real binary against the protocol contract and the Node client.
+    # GitHub's runners ship a stable Rust toolchain; nothing here is needed by people who install the package.
+    name: engine (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: cargo test --locked --manifest-path engine/Cargo.toml
+      - run: cargo build --release --locked --manifest-path engine/Cargo.toml
+      - run: node --test test/unit/engine-protocol.test.mjs test/unit/engine-client.test.mjs test/unit/engine-status.test.mjs
