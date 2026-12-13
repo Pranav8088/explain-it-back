@@ -9,13 +9,16 @@ import { readFileSync, statSync } from 'node:fs';
 import { timingSafeEqual, createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ask, defaultModel } from '../src/llm.js';
+import { ask, classifyLLMError } from '../src/llm.js';
 import { retrieveForDev, retrieveForUser, overviewContext } from '../src/retrieve.js';
 import { LENSES, devSystemPrompt, overviewSystemPrompt, userSystemPrompt } from '../src/prompts.js';
 import { QUIZ_RULES } from '../src/quiz.js';
-import { redactPrompt } from '../src/redact.js';
+import { redact, redactPrompt } from '../src/redact.js';
 import { checkCitations } from '../src/citations.js';
 import { KnowledgeEngine, contextProfile, hasKnowledge, openKnowledge } from '../src/knowledge/index.js';
+import { configProblemKind, llmFromEnv, llmProblem, providerReadiness, recoveryHintFor } from '../src/provider.js';
+
+export { llmFromEnv, llmProblem };
 
 const PKG = fileURLToPath(new URL('../', import.meta.url));
 // Only these files are served to browsers: the widget and the browser-safe modules it imports.
@@ -107,34 +110,6 @@ function createLimiter(maxClients, limit) {
   };
 }
 
-/** LLM settings from the environment, so keys never have to be in code. */
-export function llmFromEnv(env = process.env) {
-  const provider = env.EXPLAIN_PROVIDER || (env.ANTHROPIC_API_KEY ? 'anthropic' : env.OPENAI_API_KEY || env.OPENAI_BASE_URL || env.EXPLAIN_BASE_URL ? 'openai' : null);
-  if (!provider) return null;
-  const timeoutMs = Number(env.EXPLAIN_TIMEOUT_MS);
-  return {
-    provider,
-    apiKey: provider === 'openai' ? env.OPENAI_API_KEY : env.ANTHROPIC_API_KEY,
-    baseUrl: env.EXPLAIN_BASE_URL || env.OPENAI_BASE_URL,
-    model: env.EXPLAIN_MODEL || defaultModel(provider),
-    ...(timeoutMs > 0 ? { timeoutMs } : {}),
-  };
-}
-
-/** What is wrong with these provider settings, in words, or null if they can work. */
-export function llmProblem(llm) {
-  if (!llm) return 'No AI provider configured (set ANTHROPIC_API_KEY, OPENAI_API_KEY or OPENAI_BASE_URL).';
-  if (llm.provider !== 'anthropic' && llm.provider !== 'openai') return `EXPLAIN_PROVIDER must be "anthropic" or "openai" (got "${llm.provider}").`;
-  if (llm.provider === 'anthropic' && !llm.apiKey) return 'The provider is Anthropic but ANTHROPIC_API_KEY is not set.';
-  if (llm.provider === 'openai' && !llm.apiKey && !llm.baseUrl) return 'The provider is OpenAI but neither OPENAI_API_KEY nor OPENAI_BASE_URL is set.';
-  if (llm.baseUrl) {
-    try {
-      if (!/^https?:$/.test(new URL(llm.baseUrl).protocol)) return `The base URL must start with http:// or https:// (got "${llm.baseUrl}").`;
-    } catch { return `The base URL is not a valid URL: "${llm.baseUrl}".`; }
-  }
-  return null;
-}
-
 const sameSecret = (a, b) => {
   const h = (s) => createHash('sha256').update(String(s)).digest();
   return timingSafeEqual(h(a), h(b));
@@ -179,9 +154,32 @@ function cleanMessages(messages) {
 }
 
 function str(v, n) { return typeof v === 'string' ? v.slice(0, n) : undefined; }
+function strList(a, maxItems, maxLen) {
+  return Array.isArray(a) ? a.slice(0, maxItems).map((x) => String(x).slice(0, maxLen)).filter(Boolean) : undefined;
+}
 function cleanElement(e) {
   if (!e || typeof e !== 'object') return undefined;
-  return { near: Array.isArray(e.near) ? e.near.slice(0, 6).map((x) => String(x).slice(0, 80)) : undefined, tag: str(e.tag, 20), text: str(e.text, 200), id: str(e.id, 100), testId: str(e.testId, 100), ariaLabel: str(e.ariaLabel, 200), name: str(e.name, 100), placeholder: str(e.placeholder, 100), href: str(e.href, 300) };
+  const form = e.form && typeof e.form === 'object'
+    ? { id: str(e.form.id, 100), ariaLabel: str(e.form.ariaLabel, 200), name: str(e.form.name, 100) }
+    : undefined;
+  return {
+    near: strList(e.near, 6, 80),
+    tag: str(e.tag, 20),
+    text: str(e.text, 200),
+    id: str(e.id, 100),
+    testId: str(e.testId, 100),
+    ariaLabel: str(e.ariaLabel, 200),
+    name: str(e.name, 100),
+    placeholder: str(e.placeholder, 100),
+    href: str(e.href, 300),
+    role: str(e.role, 30),
+    type: str(e.type, 20),
+    classes: strList(e.classes, 8, 40),
+    path: strList(e.path, 6, 60),
+    events: strList(e.events, 4, 80),
+    ...(form ? { form } : {}),
+    ...(e.detached ? { detached: true } : {}),
+  };
 }
 function cleanPage(p) {
   if (!p || typeof p !== 'object') return undefined;
@@ -216,6 +214,7 @@ export function createExplainHandler(o = {}) {
   // A half-configured provider (e.g. EXPLAIN_PROVIDER=anthropic with only an OpenAI key) is "no AI", with the reason.
   const aiProblem = !o.askFn && llm ? llmProblem(llm) : null;
   const askFn = o.askFn || (llm && !aiProblem && (({ system, messages, maxTokens, signal }) => ask({ ...llm, system, messages, maxTokens, signal })));
+  let lastLiveCheck = o.liveCheck || null;
   const perMinute = o.perMinute ?? 30;
   const authLimit = o.authFailuresPerMinute ?? 10;
   const maxClients = o.maxTrackedClients ?? MAX_TRACKED_CLIENTS;
@@ -285,11 +284,24 @@ export function createExplainHandler(o = {}) {
     res.once('close', () => { if (!res.writableEnded) ctrl.abort(); });
     return async (args) => {
       try {
-        return await askFn({ ...redactPrompt(args), signal: ctrl.signal });
+        const result = await askFn({ ...redactPrompt(args), signal: ctrl.signal });
+        lastLiveCheck = { ok: true, status: 'ready' };
+        return result;
       } catch (e) {
-        if (ctrl.signal.aborted || e?.code === 'cancelled') throw Object.assign(httpError(499, 'The request was cancelled.'), { cause: e });
-        if (e?.code === 'timeout') throw Object.assign(httpError(504, `The AI request timed out: ${e.message}`), { cause: e });
-        throw Object.assign(httpError(502, `The AI request failed: ${e.message}`), { cause: e });
+        if (ctrl.signal.aborted || e?.code === 'cancelled') throw Object.assign(httpError(499, 'The request was cancelled.'), { kind: 'cancelled', cause: e });
+        const kind = classifyLLMError(e);
+        const safeMsg = redact(String(e?.message || e));
+        if (kind !== 'cancelled') {
+          lastLiveCheck = {
+            ok: false,
+            status: kind === 'network' || kind === 'timeout' || kind === 'server_error' || kind === 'rate_limit' ? 'unavailable' : 'error',
+            kind,
+            message: safeMsg,
+          };
+        }
+        if (e?.code === 'timeout' || kind === 'timeout') throw Object.assign(httpError(504, `The AI request timed out: ${safeMsg}`), { kind: 'timeout', cause: e });
+        if (kind === 'rate_limit') throw Object.assign(httpError(429, `The AI provider is rate limiting: ${safeMsg}`), { kind: 'rate_limit', cause: e });
+        throw Object.assign(httpError(502, `The AI request failed: ${safeMsg}`), { kind, cause: e });
       }
     };
   };
@@ -322,14 +334,39 @@ export function createExplainHandler(o = {}) {
         return true;
       }
       if (route === 'config') {
-        let name = null;
-        try { name = getIndex()?.name ?? null; } catch { /* no index yet: the widget still works in user mode */ }
-        send(res, 200, { name, ai: !!askFn, modes: { user: true, dev }, devUnlocked: checkDev(req, key), knowledge: !!getEngine(), lenses: Object.fromEntries(Object.entries(LENSES).map(([k, v]) => [k, v.label])) }, corsHeaders);
+        const devUnlocked = checkDev(req, key);
+        let ix = null;
+        try { ix = getIndex(); } catch { /* no index yet: the widget still works in user mode */ }
+        const eng = getEngine();
+        const aiReadiness = providerReadiness(llm, { problem: aiProblem, liveCheck: lastLiveCheck, customAsk: Boolean(o.askFn && !llm) });
+        if (!devUnlocked) delete aiReadiness.baseUrl;
+        send(res, 200, {
+          name: ix?.name ?? null,
+          ai: !!askFn,
+          modes: { user: true, dev },
+          devUnlocked,
+          knowledge: !!eng,
+          lenses: Object.fromEntries(Object.entries(LENSES).map(([k, v]) => [k, v.label])),
+          readiness: {
+            server: 'ready',
+            ai: aiReadiness,
+            index: { ready: !!ix, ...(devUnlocked && ix?.stats ? { files: ix.stats.files, symbols: ix.stats.symbols } : {}) },
+            knowledge: { ready: !!eng, available: KnowledgeEngine.available() },
+          },
+        }, corsHeaders);
         return true;
       }
       if (perMinute && requests.hit(key) > perMinute) { send(res, 429, { error: 'Too many questions in a minute. Wait a moment and try again.' }, corsHeaders); return true; }
       // Gap reports and verification are deterministic: they work without any AI provider.
-      if (!askFn && !KNOWLEDGE_ROUTES.has(route)) { send(res, 503, { error: aiProblem ? `The assistant's AI provider is misconfigured on the server: ${aiProblem}` : 'The assistant has no AI provider configured on the server (set ANTHROPIC_API_KEY, OPENAI_API_KEY or OPENAI_BASE_URL).' }, corsHeaders); return true; }
+      if (!askFn && !KNOWLEDGE_ROUTES.has(route)) {
+        const kind = configProblemKind(llm, aiProblem);
+        send(res, 503, {
+          error: aiProblem ? `The assistant's AI provider is misconfigured on the server: ${aiProblem}` : 'The assistant has no AI provider configured on the server (set ANTHROPIC_API_KEY, OPENAI_API_KEY or OPENAI_BASE_URL).',
+          kind,
+          hint: recoveryHintFor(kind),
+        }, corsHeaders);
+        return true;
+      }
 
       const body = await readBody(req);
       // overview, feedback and knowledge reports are developer-only, whatever the body says.
@@ -425,7 +462,10 @@ export function createExplainHandler(o = {}) {
       if (!e.status) {
         try { logError('explain-it-back: unexpected error while handling a request', e); } catch { /* a broken logger must not take the request down */ }
       }
-      send(res, e.status || 500, { error: e.status ? e.message : 'Internal error in the explain-it-back server. The details are in its log.' }, corsHeaders);
+      send(res, e.status || 500, {
+        error: e.status ? redact(String(e.message || '')) : 'Internal error in the explain-it-back server. The details are in its log.',
+        ...(e.status && e.kind ? { kind: e.kind } : {}),
+      }, corsHeaders);
       return true;
     }
   };

@@ -120,7 +120,12 @@ export function locateElement(index, element = {}) {
     }
   }
   // Identical labels ("Save") are common: prefer files that also contain the element's surroundings.
-  const near = (element.near || []).map((s) => String(s).trim().toLowerCase()).filter((s) => s.length >= 2);
+  const near = [
+    ...(element.near || []),
+    element.form?.ariaLabel,
+    element.form?.name,
+    element.form?.id,
+  ].map((s) => String(s || '').trim().toLowerCase()).filter((s) => s.length >= 2);
   if (near.length) {
     const nearScore = new Map();
     for (const m of matches) {
@@ -251,6 +256,19 @@ export function retrieveForDev(index, { question = '', element, pageUrl, budget 
 
   if (element) {
     const loc = locateElement(index, element);
+    const summary = [
+      element.tag ? `<${element.tag}>` : null,
+      element.id ? `#${element.id}` : null,
+      element.testId ? `[data-testid="${element.testId}"]` : null,
+      element.role ? `role=${element.role}` : null,
+      element.type ? `type=${element.type}` : null,
+      element.classes?.length ? `classes="${element.classes.join(' ')}"` : null,
+      element.path?.length ? `hierarchy="${element.path.join(' < ')}"` : null,
+      element.events?.length ? `inline_events="${element.events.join('; ')}"` : null,
+      element.near?.length ? `near="${element.near.join(' | ')}"` : null,
+      element.detached ? '(detached/re-rendered since selection)' : null,
+    ].filter(Boolean).join(' ');
+    if (summary) parts.push(`<selected_element>${escapeTags(summary)}</selected_element>`);
     if (loc.matches.length) {
       parts.push('<screen_element_found_in_code>\n' + escapeTags(loc.matches.map((m) => `${m.file}:${m.line}  ${m.how} "${m.text}"`).join('\n')) + '\n</screen_element_found_in_code>');
       loc.matches.slice(0, 4).forEach((m) => sources.push({ file: m.file, line: m.line, name: `"${m.text}"` }));

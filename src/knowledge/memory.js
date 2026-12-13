@@ -22,7 +22,13 @@ export function normalizeQuestion(text) {
 /** What identifies the screen element a question was about (so "explain this" on two buttons are two questions). */
 export function elementKeyOf(element) {
   if (!element) return '';
-  return String(element.testId || element.id || element.ariaLabel || element.name || element.text || '').trim().toLowerCase().slice(0, 80);
+  if (element.testId) return String(element.testId).trim().toLowerCase().slice(0, 80);
+  if (element.id) return String(element.id).trim().toLowerCase().slice(0, 80);
+  const label = String(element.ariaLabel || element.name || element.placeholder || element.text || element.href || '').trim().toLowerCase();
+  if (!label) return '';
+  const kind = String(element.role || element.tag || '').trim().toLowerCase();
+  const ctx = String(element.form?.id || element.form?.ariaLabel || element.form?.name || element.near?.[0] || '').trim().toLowerCase();
+  return [kind, ctx, label].filter(Boolean).join('|').slice(0, 120);
 }
 
 export const questionKey = ({ normalized, lens, elementKey }) => `${lens || 'explain'}|${elementKey || ''}|${normalized}`;

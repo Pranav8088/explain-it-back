@@ -19,6 +19,7 @@ import { ask } from '../src/llm.js';
 import { redact } from '../src/redact.js';
 import { escapeAttr, escapeTags } from '../src/escape.js';
 import { llmFromEnv, llmProblem } from '../server/explain-server.js';
+import { loadEnvFiles, runProviderOnboarding } from '../src/provider.js';
 import { QUIZ_RULES, parseQuizCommand, quizStart, quizTurn } from '../src/quiz.js';
 import { buildGraph } from './graph.js';
 import { cmdKnowledge, cmdKnowledgeBuild, cmdKnowledgeWatch } from './commands.js';
@@ -76,10 +77,11 @@ explain <file> [options]
                            "{file}" is replaced with the file path
       --graph              just print the import graph and exit
       --dry-run            print the prompt instead of calling the API
-      --provider <name>    anthropic | openai (default: whichever key is in the env)
+      --provider <name>    gemini | openai | anthropic | openai-compatible (default: whichever key is in env)
       --model <id>
-AI settings come from the environment: ANTHROPIC_API_KEY, or OPENAI_API_KEY,
-or OPENAI_BASE_URL for any OpenAI-compatible server (e.g. Ollama: http://localhost:11434/v1).
+  explain provider              configure or switch the AI provider interactively (saves to .env)
+AI settings come from the environment: GEMINI_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY,
+or EXPLAIN_BASE_URL / OPENAI_BASE_URL for OpenAI-compatible servers (e.g. Ollama: http://localhost:11434/v1).
 EXPLAIN_MODEL picks the model.`;
 
 const numbered = (text) => text.split('\n').map((l, i) => `${String(i + 1).padStart(4)}  ${l}`).join('\n');
@@ -185,6 +187,7 @@ export function normalizeGraphFlag(argv) {
 }
 
 async function main() {
+  loadEnvFiles([process.cwd()]);
   const { values, positionals } = parseArgs({
     args: normalizeGraphFlag(process.argv.slice(2)),
     allowPositionals: true,
@@ -266,6 +269,10 @@ async function main() {
     return;
   }
   if (cmd === 'doctor') return void (await cmdDoctor({ dir: arg || '.', indexPath: values.index === DEFAULT_INDEX ? undefined : values.index, ping: values.ping }));
+  if (cmd === 'provider') {
+    await runProviderOnboarding({ reconfigure: true });
+    return;
+  }
   if (cmd === 'bugs') {
     if (values['fail-on'] && !['critical', 'high', 'medium', 'low'].includes(values['fail-on'])) throw new Error('--fail-on must be critical, high, medium or low.');
     return console.log(await cmdBugs({ target: positionals.slice(1).join(' ') || undefined, base: values.base, indexPath: values.index, dryRun: values['dry-run'], failOn: values['fail-on'], passes: intOption(values, 'passes', { min: 1, max: 20 }) }));

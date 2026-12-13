@@ -282,7 +282,7 @@ export function retrieveEvidence(ctx, { question = '', element, pageUrl, lens, b
   for (const g of staleGraphify) gaps.push({ type: 'stale', text: `Graphify facts for ${g.path} are older than the file and were not used (run: graphify update .)` });
 
   // ---------- budget ----------
-  return pack(code, { a, question, lens, order, edges: [...edges.values()], coverage, docs, gaps, budgetTokens, priorAnswers, seeds, located });
+  return pack(code, { a, question, lens, order, edges: [...edges.values()], coverage, docs, gaps, budgetTokens, priorAnswers, seeds, located, element });
 }
 
 function pagePathMatches(routePath, path) {
@@ -306,7 +306,12 @@ export function locate(code, element) {
     const hit = wanted.filter((w) => w.t === f.text.toLowerCase()).sort((x, y) => y.weight - x.weight)[0];
     if (hit) matches.push({ file: f.file, line: f.line, text: f.text, how: hit.how, weight: hit.weight });
   }
-  const near = (element.near || []).map((s) => String(s).trim().toLowerCase()).filter((s) => s.length >= 2);
+  const near = [
+    ...(element.near || []),
+    element.form?.ariaLabel,
+    element.form?.name,
+    element.form?.id,
+  ].map((s) => String(s || '').trim().toLowerCase()).filter((s) => s.length >= 2);
   if (near.length) {
     const score = new Map();
     for (const m of matches) if (!score.has(m.file)) { const texts = code.uiTextsOfFile(m.file); score.set(m.file, near.filter((n) => texts.includes(n)).length); }
@@ -442,7 +447,7 @@ function relatedDocs(code, order, a) {
 const numbered = (text, start) => text.split('\n').map((l, i) => `${String(start + i).padStart(4)}  ${l}`).join('\n');
 
 /** Builds the evidence package within the token budget. Nothing is dropped silently. */
-function pack(code, { a, question, lens, order, edges, coverage, docs, gaps, budgetTokens, priorAnswers, seeds, located }) {
+function pack(code, { a, question, lens, order, edges, coverage, docs, gaps, budgetTokens, priorAnswers, seeds, located, element }) {
   const items = [];
   const omitted = [];
   let used = 300; // headers, coverage and instructions
@@ -503,6 +508,7 @@ function pack(code, { a, question, lens, order, edges, coverage, docs, gaps, bud
     intent: a.intent,
     analysis: { terms: a.terms.slice(0, 20), identifiers: a.identifiers, routes: a.routes, concepts: a.concepts },
     located: located ? { matches: located.matches.slice(0, 6), byId: located.byId } : null,
+    element: element || null,
     items,
     flow,
     docs: docItems,

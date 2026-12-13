@@ -1,23 +1,51 @@
 // Tiny provider-agnostic LLM client. Works in browsers and Node (uses fetch).
 // The API key is only ever sent to the provider you pick (or to your own proxyUrl).
-import { redactPrompt } from './redact.js';
+import { redact, redactPrompt } from './redact.js';
 
 export const DEFAULT_MODELS = {
   anthropic: 'claude-sonnet-5-5',
   openai: 'gpt-4o-mini',
+  gemini: 'gemini-2.5-flash',
+  'openai-compatible': 'gpt-4o-mini',
 };
 
-export function defaultModel(provider) {
-  return DEFAULT_MODELS[provider] || DEFAULT_MODELS.anthropic;
+export function normalizeProviderId(provider) {
+  const id = String(provider || '').trim().toLowerCase();
+  if (id === 'custom') return 'openai-compatible';
+  return id;
 }
 
-/** A failed model call. `code`: http | timeout | cancelled | network | bad_response | empty. */
+export function defaultModel(provider) {
+  return DEFAULT_MODELS[normalizeProviderId(provider)] || DEFAULT_MODELS.anthropic;
+}
+
+/**
+ * Classifies an LLMError (or HTTP status / code) into a stable failure kind for readiness reporting:
+ * auth | model_not_found | invalid_endpoint | rate_limit | server_error | unsupported_format | bad_request |
+ * invalid_base_url | missing_key | config | timeout | cancelled | network | bad_response | empty.
+ */
+export function classifyLLMError(err) {
+  if (!err) return 'unknown';
+  if (err.kind) return err.kind;
+  const status = Number(err.status);
+  if (status === 401 || status === 403) return 'auth';
+  if (status === 404) return 'model_not_found';
+  if (status === 405) return 'invalid_endpoint';
+  if (status === 429) return 'rate_limit';
+  if (status >= 500) return 'server_error';
+  if (status === 400 || status === 422) return 'unsupported_format';
+  if (status >= 400) return 'bad_request';
+  return err.code || 'unknown';
+}
+
+/** A failed model call. `code`: http | timeout | cancelled | network | bad_response | empty | config. */
 export class LLMError extends Error {
-  constructor(message, { code = 'http', status } = {}) {
+  constructor(message, { code = 'http', status, kind } = {}) {
     super(message);
     this.name = 'LLMError';
     this.code = code;
     if (status) this.status = status;
+    this.kind = kind || classifyLLMError({ code, status });
   }
 }
 
@@ -36,12 +64,27 @@ async function readError(res, model) {
   let detail = res.statusText;
   try {
     const data = await res.json();
-    detail = data?.error?.message || data?.message || detail;
+    detail = data?.error?.message || (Array.isArray(data) ? data[0]?.error?.message : null) || data?.message || detail;
   } catch { /* the body is not JSON: keep the status text */ }
-  const hint = res.status === 401 || res.status === 403 ? ' Check the API key.'
-    : res.status === 404 ? ` Check the model name ("${model}", set with EXPLAIN_MODEL) and the base URL.`
-      : RETRYABLE.has(res.status) ? ' The provider is busy or rate limiting; try again shortly.' : '';
-  return new LLMError(`LLM request failed (${res.status}): ${detail}${hint}`, { status: res.status });
+  const detailText = String(detail || '');
+  let kind;
+  if (res.status === 401 || res.status === 403 || /api[_ ]?key.*(invalid|expired|missing|not valid)|invalid x-api-key|unauthorized/i.test(detailText)) {
+    kind = 'auth';
+  } else if (res.status === 405 || (res.status === 404 && /cannot (post|get)|route not found|no route|unknown endpoint/i.test(detailText))) {
+    kind = 'invalid_endpoint';
+  } else if (res.status === 404 || ((res.status === 400 || res.status === 422) && /model.*(not found|unknown|invalid|does not exist|not supported)/i.test(detailText))) {
+    kind = 'model_not_found';
+  } else if (res.status === 429) {
+    kind = 'rate_limit';
+  } else if (res.status === 400 || res.status === 422) {
+    kind = 'unsupported_format';
+  }
+  const hint = kind === 'auth' ? ' Check the API key.'
+    : kind === 'model_not_found' ? ` Check the model name ("${model}", set with EXPLAIN_MODEL) and the base URL.`
+      : kind === 'invalid_endpoint' ? ' Check the base URL / endpoint path.'
+        : kind === 'unsupported_format' ? ' The endpoint rejected the request format.'
+          : RETRYABLE.has(res.status) ? ' The provider is busy or rate limiting; try again shortly.' : '';
+  return new LLMError(`LLM request failed (${res.status}): ${redact(detailText)}${hint}`, { status: res.status, kind });
 }
 
 /** Seconds or an HTTP date in Retry-After, in ms. */
@@ -121,15 +164,115 @@ function finish(text, { truncated, refused, filtered, maxTokens }) {
   return t;
 }
 
+const openAiCompatibleAdapter = (id, label) => ({
+  id,
+  label,
+  defaultModel: DEFAULT_MODELS[id] || 'gpt-4o-mini',
+  defaultBaseUrl: id === 'openai' ? 'https://api.openai.com/v1' : null,
+  requiresApiKey: ({ baseUrl }) => id === 'openai' && !baseUrl,
+  requiresBaseUrl: () => id === 'openai-compatible',
+  buildRequest({ apiKey, model, baseUrl, headers: extraHeaders, system, messages, maxTokens }) {
+    const headers = { ...(extraHeaders || {}), ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}) };
+    // OpenAI itself counts output tokens as max_completion_tokens (max_tokens is deprecated and rejected by its
+    // reasoning models); OpenAI-compatible servers (Ollama, vLLM, LM Studio, OpenRouter, Groq...) understand max_tokens.
+    const limit = baseUrl || id === 'openai-compatible' ? { max_tokens: maxTokens } : { max_completion_tokens: maxTokens };
+    const endpoint = `${(baseUrl || 'https://api.openai.com/v1').replace(/\/+$/, '')}/chat/completions`;
+    return {
+      url: endpoint,
+      headers,
+      body: { model, ...limit, messages: [{ role: 'system', content: system }, ...messages] },
+    };
+  },
+  parseResponse(data, { maxTokens }) {
+    const choice = data?.choices?.[0];
+    if (!choice) throw new LLMError(`The AI provider sent an unexpected response${data?.error?.message ? `: ${redact(String(data.error.message))}` : ' (no choices)'}.`, { code: 'bad_response' });
+    const refusal = typeof choice.message?.refusal === 'string' && choice.message.refusal;
+    if (refusal && !choice.message?.content) return `[The model declined to answer: ${refusal}]`;
+    return finish(choice.message?.content, { truncated: choice.finish_reason === 'length', filtered: choice.finish_reason === 'content_filter', maxTokens });
+  },
+});
+
+/** Provider adapter registry: isolates wire protocol, auth headers, and response normalization per provider. */
+export const PROVIDER_ADAPTERS = {
+  anthropic: {
+    id: 'anthropic',
+    label: 'Anthropic Claude',
+    defaultModel: DEFAULT_MODELS.anthropic,
+    defaultBaseUrl: 'https://api.anthropic.com/v1',
+    requiresApiKey: () => true,
+    requiresBaseUrl: () => false,
+    buildRequest({ apiKey, model, baseUrl, browser, headers: extraHeaders, system, messages, maxTokens }) {
+      const headers = { ...(extraHeaders || {}), 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' };
+      if (browser) headers['anthropic-dangerous-direct-browser-access'] = 'true';
+      const endpoint = `${(baseUrl || 'https://api.anthropic.com/v1').replace(/\/+$/, '')}/messages`;
+      return { url: endpoint, headers, body: { model, max_tokens: maxTokens, system, messages } };
+    },
+    parseResponse(data, { maxTokens }) {
+      if (!Array.isArray(data?.content)) throw new LLMError(`The AI provider sent an unexpected response${data?.error?.message ? `: ${redact(String(data.error.message))}` : ''}.`, { code: 'bad_response' });
+      const text = data.content.filter((b) => b?.type === 'text' && typeof b.text === 'string').map((b) => b.text).join('');
+      return finish(text, { truncated: data.stop_reason === 'max_tokens', refused: data.stop_reason === 'refusal', maxTokens });
+    },
+  },
+  openai: openAiCompatibleAdapter('openai', 'OpenAI'),
+  gemini: {
+    id: 'gemini',
+    label: 'Google Gemini',
+    defaultModel: DEFAULT_MODELS.gemini,
+    defaultBaseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+    requiresApiKey: () => true,
+    requiresBaseUrl: () => false,
+    buildRequest({ apiKey, model, baseUrl, headers: extraHeaders, system, messages, maxTokens }) {
+      const headers = { ...(extraHeaders || {}), 'x-goog-api-key': apiKey };
+      const root = (baseUrl || 'https://generativelanguage.googleapis.com/v1beta').replace(/\/+$/, '');
+      const url = `${root}/models/${encodeURIComponent(model)}:generateContent`;
+      const contents = (messages && messages.length ? messages : [{ role: 'user', content: 'Continue.' }]).map((m) => ({
+        role: m?.role === 'assistant' ? 'model' : 'user',
+        parts: [{ text: String(m?.content ?? '') }],
+      }));
+      return {
+        url,
+        headers,
+        body: {
+          ...(system ? { systemInstruction: { parts: [{ text: system }] } } : {}),
+          contents,
+          generationConfig: { maxOutputTokens: maxTokens },
+        },
+      };
+    },
+    parseResponse(data, { maxTokens }) {
+      if (data?.error?.message) throw new LLMError(`The AI provider sent an unexpected response: ${redact(String(data.error.message))}.`, { code: 'bad_response' });
+      if (data?.promptFeedback?.blockReason && !data?.candidates?.length) {
+        throw new LLMError('The model declined to answer this request.', { code: 'empty' });
+      }
+      const cand = Array.isArray(data?.candidates) ? data.candidates[0] : null;
+      if (!cand) throw new LLMError('The AI provider sent an unexpected response (no candidates).', { code: 'bad_response' });
+      const parts = Array.isArray(cand?.content?.parts) ? cand.content.parts : [];
+      const text = parts.filter((p) => typeof p?.text === 'string').map((p) => p.text).join('');
+      const reason = String(cand?.finishReason || '').toUpperCase();
+      const truncated = reason === 'MAX_TOKENS';
+      const filtered = ['SAFETY', 'RECITATION', 'BLOCKLIST', 'PROHIBITED_CONTENT', 'SPII', 'IMAGE_SAFETY'].includes(reason);
+      return finish(text, { truncated, filtered, maxTokens });
+    },
+  },
+  'openai-compatible': openAiCompatibleAdapter('openai-compatible', 'OpenAI-compatible'),
+};
+
+export const SUPPORTED_PROVIDERS = Object.keys(PROVIDER_ADAPTERS);
+
+export function getProviderAdapter(provider) {
+  return PROVIDER_ADAPTERS[normalizeProviderId(provider)] || null;
+}
+
 /**
  * @param {object} o
- * @param {'anthropic'|'openai'} [o.provider]
+ * @param {'anthropic'|'openai'|'gemini'|'openai-compatible'|'custom'} [o.provider]
  * @param {string} [o.apiKey]
  * @param {string} [o.model]
  * @param {string} o.system
  * @param {{role:'user'|'assistant',content:string}[]} o.messages
  * @param {string} [o.proxyUrl]  If set, POST {system,messages} here instead (key stays on your server). Must reply {text}.
- * @param {string} [o.baseUrl]   For provider 'openai': any OpenAI-compatible API (Ollama, LM Studio, vLLM, OpenRouter, Groq...).
+ * @param {string} [o.baseUrl]   Custom API endpoint URL (required for 'openai-compatible', optional for 'openai'/'gemini'/'anthropic').
+ * @param {Record<string,string>} [o.headers] Optional extra headers for custom endpoints.
  * @param {boolean} [o.browser]  Adds the header Anthropic needs for direct browser calls.
  * @param {typeof fetch} [o.fetchImpl]
  * @param {number} [o.timeoutMs]  time limit per attempt (default: defaultTimeoutMs(baseUrl))
@@ -146,6 +289,7 @@ export async function ask({
   messages,
   proxyUrl,
   baseUrl,
+  headers,
   browser = false,
   fetchImpl,
   maxTokens = 1024,
@@ -158,7 +302,7 @@ export async function ask({
   // Last gate before anything leaves the process: whatever built the prompt, secrets are removed here too.
   ({ system, messages } = redactPrompt({ system, messages }));
   const opts = { timeoutMs: timeoutMs || defaultTimeoutMs(proxyUrl || baseUrl), signal, retries, model, sleep };
-  const post = (url, headers, body) => call(f, url, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body) }, opts);
+  const post = (url, hdrs, body) => call(f, url, { method: 'POST', headers: { 'content-type': 'application/json', ...hdrs }, body: JSON.stringify(body) }, opts);
 
   if (proxyUrl) {
     const data = await post(proxyUrl, {}, { system, messages });
@@ -166,32 +310,76 @@ export async function ask({
     return finish(data.text, { truncated: data.truncated === true, maxTokens });
   }
 
-  if (provider !== 'anthropic' && provider !== 'openai') throw new LLMError(`Unknown provider "${provider}": use anthropic or openai (openai also covers OpenAI-compatible servers).`, { code: 'config' });
-  if (!apiKey && !(provider === 'openai' && baseUrl)) throw new LLMError('No API key set.', { code: 'config' });
-  model = model || defaultModel(provider);
+  const adapter = getProviderAdapter(provider);
+  if (!adapter) {
+    throw new LLMError(`Unknown provider "${provider}": use anthropic, openai, gemini, or openai-compatible.`, { code: 'config', kind: 'invalid_provider' });
+  }
+  if (baseUrl) {
+    let parsed;
+    try { parsed = new URL(baseUrl); } catch {
+      throw new LLMError(`The base URL is not a valid URL: "${baseUrl}".`, { code: 'config', kind: 'invalid_base_url' });
+    }
+    if (!/^https?:$/.test(parsed.protocol)) {
+      throw new LLMError(`The base URL must start with http:// or https:// (got "${baseUrl}").`, { code: 'config', kind: 'invalid_base_url' });
+    }
+  }
+  if (adapter.requiresBaseUrl({ baseUrl }) && !baseUrl) {
+    throw new LLMError('No base URL set for OpenAI-compatible provider.', { code: 'config', kind: 'invalid_base_url' });
+  }
+  if (adapter.requiresApiKey({ baseUrl }) && !apiKey) {
+    throw new LLMError('No API key set.', { code: 'config', kind: 'missing_key' });
+  }
+  model = model || adapter.defaultModel;
   opts.model = model;
 
-  if (provider === 'anthropic') {
-    const headers = { 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' };
-    if (browser) headers['anthropic-dangerous-direct-browser-access'] = 'true';
-    const data = await post('https://api.anthropic.com/v1/messages', headers, { model, max_tokens: maxTokens, system, messages });
-    if (!Array.isArray(data?.content)) throw new LLMError(`The AI provider sent an unexpected response${data?.error?.message ? `: ${data.error.message}` : ''}.`, { code: 'bad_response' });
-    const text = data.content.filter((b) => b?.type === 'text' && typeof b.text === 'string').map((b) => b.text).join('');
-    return finish(text, { truncated: data.stop_reason === 'max_tokens', refused: data.stop_reason === 'refusal', maxTokens });
-  }
+  const req = adapter.buildRequest({ apiKey, model, baseUrl, browser, headers, system, messages, maxTokens });
+  const data = await post(req.url, req.headers, req.body);
+  return adapter.parseResponse(data, { maxTokens });
+}
 
-  const headers = apiKey ? { authorization: `Bearer ${apiKey}` } : {}; // local servers (e.g. Ollama) need no key
-  // OpenAI itself counts output tokens as max_completion_tokens (max_tokens is deprecated and rejected by its
-  // reasoning models); OpenAI-compatible servers (Ollama, vLLM, LM Studio...) understand max_tokens.
-  const limit = baseUrl ? { max_tokens: maxTokens } : { max_completion_tokens: maxTokens };
-  const data = await post(`${(baseUrl || 'https://api.openai.com/v1').replace(/\/+$/, '')}/chat/completions`, headers, {
-    model,
-    ...limit,
-    messages: [{ role: 'system', content: system }, ...messages],
-  });
-  const choice = data?.choices?.[0];
-  if (!choice) throw new LLMError(`The AI provider sent an unexpected response${data?.error?.message ? `: ${data.error.message}` : ' (no choices)'}.`, { code: 'bad_response' });
-  const refusal = typeof choice.message?.refusal === 'string' && choice.message.refusal;
-  if (refusal && !choice.message?.content) return `[The model declined to answer: ${refusal}]`;
-  return finish(choice.message?.content, { truncated: choice.finish_reason === 'length', filtered: choice.finish_reason === 'content_filter', maxTokens });
+/**
+ * Tests live connectivity and model availability with a tiny ping request (no retries).
+ * Never throws and never exposes credentials.
+ */
+export async function probeProvider(llm, { fetchImpl, timeoutMs = 15_000, signal } = {}) {
+  if (!llm) return { ok: false, status: 'not_configured', kind: 'not_configured', message: 'No AI provider configured.' };
+  const adapter = getProviderAdapter(llm.provider);
+  const provider = adapter?.id || llm.provider;
+  const providerName = llm.providerName || adapter?.label || provider;
+  const model = llm.model || adapter?.defaultModel || defaultModel(provider);
+  const t0 = Date.now();
+  try {
+    const reply = await ask({
+      ...llm,
+      model,
+      system: 'Reply with the single word OK.',
+      messages: [{ role: 'user', content: 'ping' }],
+      maxTokens: 16,
+      retries: 0,
+      timeoutMs,
+      fetchImpl,
+      signal,
+    });
+    return {
+      ok: true,
+      status: 'ready',
+      provider,
+      providerName,
+      model,
+      latencyMs: Date.now() - t0,
+      reply: String(reply).trim().slice(0, 20),
+    };
+  } catch (e) {
+    const kind = classifyLLMError(e);
+    return {
+      ok: false,
+      status: kind === 'network' || kind === 'timeout' || kind === 'server_error' ? 'unavailable' : 'error',
+      kind,
+      provider,
+      providerName,
+      model,
+      httpStatus: e?.status || null,
+      message: redact(String(e?.message || e)),
+    };
+  }
 }

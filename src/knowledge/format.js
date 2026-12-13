@@ -21,6 +21,24 @@ const attr = (k, v) => (v == null || v === '' ? '' : ` ${k}="${escapeAttr(v)}"`)
 export function formatEvidence(pkg, { style = 'full' } = {}) {
   const out = [];
   out.push(`<evidence_package${attr('generation', pkg.generation)}${attr('intent', pkg.intent)}${attr('items', pkg.items.length)}${attr('budget_tokens', pkg.tokens?.budget)}>`);
+  if (pkg.element) {
+    const e = pkg.element;
+    const summary = [
+      e.tag ? `<${e.tag}>` : null,
+      e.id ? `#${e.id}` : null,
+      e.testId ? `[data-testid="${e.testId}"]` : null,
+      e.role ? `role=${e.role}` : null,
+      e.type ? `type=${e.type}` : null,
+      e.ariaLabel ? `aria-label="${e.ariaLabel}"` : null,
+      e.text ? `text="${e.text}"` : null,
+      e.classes?.length ? `classes="${e.classes.join(' ')}"` : null,
+      e.path?.length ? `hierarchy="${e.path.join(' < ')}"` : null,
+      e.events?.length ? `inline_events="${e.events.join('; ')}"` : null,
+      e.near?.length ? `near="${e.near.join(' | ')}"` : null,
+      e.detached ? '(detached/re-rendered since selection)' : null,
+    ].filter(Boolean).join(' ');
+    if (summary) out.push(`<selected_element>${escapeTags(summary)}</selected_element>`);
+  }
   if (pkg.located?.matches?.length) {
     out.push('<screen_element_found_in_code>');
     for (const m of pkg.located.matches.slice(0, style === 'compact' ? 2 : 6)) out.push(escapeTags(`${m.file}:${m.line}  ${m.how} "${m.text}"`));

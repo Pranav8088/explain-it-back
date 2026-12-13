@@ -141,10 +141,12 @@ test('OpenAI gets max_completion_tokens; OpenAI-compatible servers keep max_toke
 
 test('provider settings that cannot work are named (P16)', () => {
   assert.match(llmProblem(llmFromEnv({ EXPLAIN_PROVIDER: 'anthropic', OPENAI_API_KEY: 'sk-x' })), /ANTHROPIC_API_KEY is not set/);
-  assert.match(llmProblem(llmFromEnv({ EXPLAIN_PROVIDER: 'gemini', ANTHROPIC_API_KEY: 'k' })), /must be "anthropic" or "openai"/);
+  assert.match(llmProblem(llmFromEnv({ EXPLAIN_PROVIDER: 'gemini', ANTHROPIC_API_KEY: 'k' })), /GEMINI_API_KEY.*is not set/);
+  assert.match(llmProblem(llmFromEnv({ EXPLAIN_PROVIDER: 'unknown-ai', ANTHROPIC_API_KEY: 'k' })), /must be "gemini", "openai", "anthropic", or "openai-compatible"/);
   assert.match(llmProblem(llmFromEnv({ OPENAI_BASE_URL: 'localhost:11434' })), /not a valid URL|http:\/\/ or https:\/\//);
   assert.equal(llmProblem(llmFromEnv({ OPENAI_BASE_URL: 'http://localhost:11434/v1' })), null);
   assert.equal(llmProblem(llmFromEnv({ ANTHROPIC_API_KEY: 'k' })), null);
+  assert.equal(llmProblem(llmFromEnv({ GEMINI_API_KEY: 'AIzaTestKey123' })), null);
 });
 
 // ---------- through the server ----------

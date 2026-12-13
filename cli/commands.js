@@ -7,8 +7,9 @@ import { INDEX_VERSION, buildIndex, isConfirmed, listFiles, skipPath, staleFiles
 import { findGraph, mergeGraphFile, runGraphify } from '../src/indexer/graphify.js';
 import { retrieveForDev, overviewContext, unconfirmedLabel } from '../src/retrieve.js';
 import { LENSES, devSystemPrompt, overviewSystemPrompt } from '../src/prompts.js';
-import { ask } from '../src/llm.js';
+import { ask, probeProvider } from '../src/llm.js';
 import { createExplainHandler, llmFromEnv, llmProblem } from '../server/explain-server.js';
+import { recoveryHintFor } from '../src/provider.js';
 import { execFileSync as run } from 'node:child_process';
 import { existsSync, statSync } from 'node:fs';
 import { languageFor } from '../src/indexer/languages.js';
@@ -177,7 +178,7 @@ export function cmdServe({ indexPath, port = 4500, host = '127.0.0.1', dev, devT
       log(`  widget:   <explain-widget server="http://${host}:${server.address().port}/explain"></explain-widget>`);
       log(`            <script type="module" src="http://${host}:${server.address().port}/explain/widget/explain-widget.js"></script>`);
       log(`  index:    ${indexPath}`);
-      log(`  AI:       ${!llm ? 'NOT CONFIGURED (set ANTHROPIC_API_KEY, OPENAI_API_KEY or OPENAI_BASE_URL)' : llmProblem(llm) ? `NOT USABLE: ${llmProblem(llm)}` : `${llm.provider} ${llm.model}${llm.baseUrl ? ` @ ${llm.baseUrl}` : ''}`}`);
+      log(`  AI:       ${!llm ? 'NOT CONFIGURED (set GEMINI_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY or OPENAI_BASE_URL)' : llmProblem(llm) ? `NOT USABLE: ${llmProblem(llm)}` : `${llm.providerName || llm.provider} ${llm.model}${llm.baseUrl ? ` @ ${llm.baseUrl}` : ''}`}`);
       log(`  dev mode: ${mode}${mode === 'open' ? ' (only for requests from this computer to localhost; use a dev token to share it)' : ''}`);
       ok(server);
     });
@@ -524,12 +525,13 @@ export function cmdInit({ dir = '.', graphify, log = console.log, port = 4500 })
 
   const llm = llmFromEnv();
   log('\n3. AI provider:');
-  if (llm) log(`   ✓ ${llm.provider} ${llm.model}${llm.baseUrl ? ` @ ${llm.baseUrl}` : ''}`);
+  if (llm && !llmProblem(llm)) log(`   ✓ ${llm.providerName || llm.provider} ${llm.model}${llm.baseUrl ? ` @ ${llm.baseUrl}` : ''}`);
   else {
-    log('   ✗ none yet. Set ONE of these where the server runs:');
-    log('     ANTHROPIC_API_KEY=...      (Claude)');
+    log('   ✗ none yet. Set ONE of these where the server runs (or run `explain provider`):');
+    log('     GEMINI_API_KEY=...         (Google Gemini)');
     log('     OPENAI_API_KEY=...         (OpenAI)');
-    log('     OPENAI_BASE_URL=http://localhost:11434/v1   (Ollama or any local model: code never leaves your machine)');
+    log('     ANTHROPIC_API_KEY=...      (Claude)');
+    log('     OPENAI_BASE_URL=http://localhost:11434/v1   (Ollama or any OpenAI-compatible server)');
   }
 
   const fe = detectFrontend(root);
@@ -585,15 +587,14 @@ export async function cmdDoctor({ dir = '.', indexPath, ping = false, log = cons
   else warn('graphify not installed (optional)', 'pip install graphifyy   for a more precise tree-sitter code map');
 
   const llm = llmFromEnv();
-  if (!llm) bad('No AI provider configured', 'set ANTHROPIC_API_KEY, OPENAI_API_KEY, or OPENAI_BASE_URL (e.g. Ollama http://localhost:11434/v1)');
-  else if (llmProblem(llm)) bad(`AI provider settings do not work: ${llmProblem(llm)}`, 'set the matching key, or remove EXPLAIN_PROVIDER to pick the provider from the keys you have');
+  if (!llm) bad('No AI provider configured', 'set ANTHROPIC_API_KEY, GEMINI_API_KEY, OPENAI_API_KEY, or OPENAI_BASE_URL (or run: explain provider)');
+  else if (llmProblem(llm)) bad(`AI provider settings do not work: ${llmProblem(llm)}`, 'set the matching key/baseUrl, or remove EXPLAIN_PROVIDER to pick from the keys you have');
   else {
-    ok(`AI provider: ${llm.provider} ${llm.model}${llm.baseUrl ? ` @ ${llm.baseUrl}` : ''}`);
+    ok(`AI provider: ${llm.providerName || llm.provider} ${llm.model}${llm.baseUrl ? ` @ ${llm.baseUrl}` : ''}`);
     if (ping) {
-      try {
-        const r = await ask({ ...llm, system: 'Reply with the single word OK.', messages: [{ role: 'user', content: 'ping' }], maxTokens: 16 });
-        ok(`AI answered: ${String(r).trim().slice(0, 20)}`);
-      } catch (e) { bad(`AI call failed: ${e.message}`, 'check the key, the model name (EXPLAIN_MODEL) and network access'); }
+      const check = await probeProvider(llm);
+      if (check.ok) ok(`AI answered (${check.providerName} / ${check.model}): ${check.reply} (${check.latencyMs} ms)`);
+      else bad(`AI call failed [${check.kind}]: ${check.message}`, recoveryHintFor(check.kind) || 'check the key, the model name (EXPLAIN_MODEL) and network access');
     }
   }
 
