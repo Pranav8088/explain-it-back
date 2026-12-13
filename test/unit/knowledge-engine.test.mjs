@@ -93,10 +93,13 @@ test('9. a question the code cannot answer gets no fabricated evidence, and inve
   const { e } = await engineFor(root);
   const pkg = e.retrieve({ question: 'How is the quantum flux capacitor calibrated?' });
   assert.equal(pkg.items.length, 0);
-  const r = await e.answer({ question: 'How is the quantum flux capacitor calibrated?', askFn: async () => 'It is calibrated in `src/flux/capacitor.py:42`.' });
-  assert.match(r.system, /No code in the knowledge index matched/);
-  assert.equal(r.evidence.citations.status, 'invalid');
-  assert.equal(r.evidence.confidence.level, 'low');
+  let called = false;
+  const r = await e.answer({ question: 'How is the quantum flux capacitor calibrated?', askFn: async () => { called = true; return 'It is calibrated in `src/flux/capacitor.py:42`.'; } });
+  assert.equal(called, false, 'no model call: a model with no evidence can only answer generically or invent');
+  assert.equal(r.evidence.deterministic, true);
+  assert.match(r.text, /couldn't find code in this repository that answers/);
+  assert.match(r.text, /won't guess/);
+  assert.match(r.text, /Searched for: `quantum`/);
   assert.equal(r.answerId, null, 'nothing found: nothing remembered');
   e.close();
 });

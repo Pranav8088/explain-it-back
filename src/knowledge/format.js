@@ -5,6 +5,7 @@ import { escapeAttr, escapeTags } from '../escape.js';
 export const EVIDENCE_RULES = [
   'You are given an <evidence_package>: code items E1..En, documentation D1..Dn, a <flow> of relationships between them, a <coverage> report and known <gaps>. It was retrieved and checked by a deterministic engine; you only explain it.',
   'Ground every statement in the package. Cite as `path:line` (or [E3]). Do not cite files or lines that are not in the package.',
+  'Answer the exact question asked, about THIS code: name the real functions, routes, files and tables from the package. Never give generic advice that would fit any codebase (e.g. "add error handling", "validate inputs") unless you point at the specific line where it is missing.',
   'Relationships are labelled. [verified] = read from the code, imports or a framework rule: state it as fact. [inferred] = likely but not proven: say "probably" / "appears to". [unresolved] / [ambiguous] = unknown: say so, never pick a candidate yourself.',
   'If a stage in <coverage> is missing or unresolved, or something is listed in <gaps>, say plainly what could not be found. Never fill a gap with a guess.',
   'An item shown as "outline" was found but its code was left out for space: mention it, do not describe its internals.',
@@ -12,6 +13,7 @@ export const EVIDENCE_RULES = [
 
 export const COMPACT_RULES = [
   'Explain ONLY the <evidence_package>. Cite `path:line`. [verified]=fact, [inferred]=say "probably", [unresolved]=say unknown.',
+  'Answer the exact question with the real names from the package. No generic advice.',
   'Say what <gaps> and missing <coverage> stages mean. Never guess missing parts.',
 ].join('\n');
 

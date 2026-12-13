@@ -171,6 +171,11 @@ input, select { cursor: auto; font: inherit; color: var(--eib-color-fg); backgro
 .icon .icon-fill, .icon-fill { fill: currentColor; stroke: none; }
 .icon-button { display: inline-flex; align-items: center; justify-content: center; min-width: 36px; }
 .icon-button .icon { width: 18px; height: 18px; }
+.icon-button--stop { background: var(--eib-color-bubble-error) !important; color: var(--eib-color-missing-fg); border-color: var(--eib-color-missing-fg) !important; }
+.msg.queued { opacity: 0.6; }
+.msg.queued::after { content: ' · waiting'; font-size: var(--eib-font-size-xs); color: var(--eib-color-fg-muted); }
+.starters { display: flex; flex-wrap: wrap; gap: var(--eib-space-2); align-self: flex-start; max-width: 92%; }
+.starters .chip { cursor: pointer; text-align: left; }
 .icon-button--primary { background: var(--eib-color-accent) !important; border-color: var(--eib-color-accent) !important; color: var(--eib-color-on-accent); }
 header button { display: inline-flex; align-items: center; }
 header button .icon { width: 18px; height: 18px; }

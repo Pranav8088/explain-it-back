@@ -91,6 +91,9 @@ export class KnowledgeEngine {
       }
     }
     const pkg = this.retrieve({ question, element, pageUrl, lens, budgetTokens: profile.budgetTokens });
+    // Nothing in the code matched: say so, with the closest real names, instead of letting a model improvise a
+    // generic answer. No AI call, no cost, nothing invented.
+    if (!pkg.found) return { text: this.#notFound(question, pkg), sources: [], answerId: null, evidence: { kind: 'not-found', deterministic: true, gaps: pkg.gaps.slice(0, 5) }, pkg };
     const { context, rules } = this.prompt(pkg, { style: profile.style });
     const system = (systemFor ? systemFor(context) : context) + '\n\n' + rules;
     const text = await askFn({ system, messages: messages?.length ? messages : [{ role: 'user', content: question }], maxTokens: profile.maxTokens });
@@ -122,6 +125,26 @@ export class KnowledgeEngine {
   observe(o) { return observe(this, o); }
   /** Every interactive element of a screen against the code graph. */
   screenMap(o) { return screenMap(this, o); }
+  /** The answer when no code matched: what was searched, the nearest real names, and how to ask better. */
+  #notFound(question, pkg) {
+    const terms = (pkg.analysis?.terms || []).slice(0, 6);
+    const near = [];
+    const seen = new Set();
+    for (const h of this.code.fts(terms, 30)) {
+      const e = this.code.entity(h.entity_id);
+      if (!e || seen.has(e.qname) || ['directory', 'repository'].includes(e.kind)) continue;
+      seen.add(e.qname);
+      near.push(`\`${e.qname}\` (${e.file}:${e.start_line ?? 1})`);
+      if (near.length >= 5) break;
+    }
+    return [
+      `I couldn't find code in this repository that answers "${String(question).slice(0, 120)}", so I won't guess.`,
+      terms.length ? `Searched for: ${terms.map((t) => `\`${t}\``).join(', ')}.` : '',
+      near.length ? `Closest matches in the code:\n${near.map((n) => `- ${n}`).join('\n')}` : 'Nothing in the index is even close.',
+      'To get a precise answer: select the element on screen with the target button, or name a function, file or route (for example "how does `createOrder` work?" or "what calls POST /api/orders?"). If the code changed recently, re-run `explain index`.',
+    ].filter(Boolean).join('\n\n');
+  }
+
   feedback(answerId, verdict, o) { if (!this.memory) throw new Error('Question memory is off.'); return this.memory.feedback(Number(answerId), verdict, o); }
   report(kind, o) { return report(this, kind, o); }
   status() { return statusReport(this); }

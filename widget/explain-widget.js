@@ -39,6 +39,13 @@ const ICONS = {
   screen: svg('<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M9 9v11"/>'),
   overview: svg('<rect x="9" y="3" width="6" height="5" rx="1"/><rect x="3" y="16" width="6" height="5" rx="1"/><rect x="15" y="16" width="6" height="5" rx="1"/><path d="M12 8v4M6 16v-2h12v2"/>'),
   check: svg('<path d="m5 12 5 5 9-10"/>'),
+  newChat: svg('<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>'),
+  stop: svg('<rect class="icon-fill" x="7" y="7" width="10" height="10" rx="1.5"/>'),
+};
+// Starter questions shown in an empty chat. Clicking one fills the message box (editable); nothing is sent.
+const STARTERS = {
+  user: ['What is this page for?', 'How do I use this page?', 'What happens when I submit this form?'],
+  dev: ['How does this page work, end to end?', 'Which API calls does this page make?', 'Where is the data for this page stored?'],
 };
 const TOOL_ICON = { overview: 'overview', quiz: 'quiz', record: 'record', screen: 'screen' };
 /** An icon as a DOM node (from the constant markup above). */
@@ -153,6 +160,7 @@ class ExplainWidget extends HTMLElement {
             <button id="mode-user" aria-pressed="true" title="Help using the app">User</button>
             <button id="mode-dev" aria-pressed="false" title="How the code behind this screen works">Dev</button>
           </div>
+          <button id="new-chat" aria-label="New chat" title="New chat: clear this conversation">${ICONS.newChat}</button>
           <button id="gear" aria-label="Settings" aria-expanded="false" aria-controls="settings" title="Settings">${ICONS.settings}</button>
           <button id="close" aria-label="Close" title="Close">${ICONS.close}</button></header>
         <div id="settings" hidden>
@@ -180,6 +188,7 @@ class ExplainWidget extends HTMLElement {
             <button id="quiz" class="icon-button" title="Quiz me: explain it back" aria-label="Quiz me">${ICONS.quiz}</button>
             <button id="mic" class="icon-button" title="Speak" aria-label="Speak" hidden>${ICONS.mic}</button>
             <textarea id="input" rows="1" placeholder='Ask, or say "go to pricing"' aria-label="Message" aria-describedby="composer-hint"></textarea>
+            <button id="stop" class="icon-button icon-button--stop" aria-label="Stop the answer" title="Stop the answer" hidden>${ICONS.stop}</button>
             <button id="send" class="icon-button icon-button--primary" aria-label="Send" title="Send (Enter)">${ICONS.send}</button>
           </div>
         </footer>
@@ -224,6 +233,8 @@ class ExplainWidget extends HTMLElement {
     $('gear').onclick = () => { $('settings').hidden = !$('settings').hidden; $('gear').setAttribute('aria-expanded', String(!$('settings').hidden)); };
     $('save').onclick = () => this.#saveSettings();
     $('send').onclick = () => this.#submit();
+    $('stop').onclick = () => this.#stopAnswer();
+    $('new-chat').onclick = () => this.#newChat();
     $('input').onkeydown = (e) => {
       if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); this.#submit(); return; }
       if (e.key === 'Escape' && this.composeLens) { e.preventDefault(); e.stopPropagation(); this.#setComposeLens(null, { keepText: true }); }
@@ -284,9 +295,7 @@ class ExplainWidget extends HTMLElement {
     this.lastAnswerId = saved.lastAnswerId || null;
     this.history = saved.msgs.filter((m) => m.who !== 'err').map((m) => ({ role: m.who === 'user' ? 'user' : 'assistant', content: m.text }));
     if (saved.open) this.#toggle(true);
-    if (!saved.msgs.length) this.#say('bot', this.server
-      ? 'Hi! Ask me how to use this page, select something on it with the target button, or say "go to <link>". Developers: switch to **Dev** to see how the code behind this screen works.'
-      : 'Hi! Ask me about this page, select an element with the target button, or say "go to <link>". Add an API key in Settings to get explanations.');
+    if (!saved.msgs.length) this.#welcome();
     if (this.server) this.#loadConfig();
     else this.#applyMode();
   }
@@ -340,12 +349,60 @@ class ExplainWidget extends HTMLElement {
       else state = 'CHAT_OPEN';
     }
     panel.dataset.state = state;
+    const stop = this.$('stop');
+    if (stop) stop.hidden = !this.#pendingCtrl;
   }
   #cancelTransient() {
     this.#stopPick();
     this.recorder?.cancel();
     this.#stopListening();
     this.#syncState();
+  }
+  /** Stops the answer being generated now; anything typed after it still runs. */
+  #stopAnswer() {
+    if (!this.#pendingCtrl) return;
+    this.#abortInFlight();
+    this.#say('bot', 'Stopped. Edit your question and send it again, or ask something else.');
+    this.$('input').focus();
+  }
+  /** A fresh conversation: history, quiz, selection, lens and anything pending or queued are cleared. */
+  #newChat() {
+    this.#sessionEpoch++;
+    this.#abortInFlight();
+    this.#cancelTransient();
+    this.msgs = [];
+    this.history = [];
+    this.lastAnswerId = null;
+    this.#setQuiz(null);
+    if (this.#currentElement?.()) this.#clearSelection();
+    this.#setComposeLens(null);
+    this.$('input').value = '';
+    this.$('log').replaceChildren();
+    this.#welcome();
+    this.#persist();
+    this.$('input').focus();
+  }
+  /** The empty-chat message, with starter questions that fill the message box when clicked. */
+  #welcome() {
+    const dev = this.mode === 'dev';
+    this.#say('bot', dev
+      ? 'Developer mode. Three ways to ask:\n1. Type any question about the code, e.g. "how does checkout work?"\n2. Select an element with the target button, then choose a lens (How, Why, Trace flow...). You can edit the question before sending.\n3. Use Tools: Architecture, Record a click, Map this screen.'
+      : this.server
+        ? 'Hi! Ask how to use this page, select something on it with the target button, or say "go to <link>". Developers: switch to **Dev** to see how the code behind this screen works.'
+        : 'Hi! Ask about this page, select an element with the target button, or say "go to <link>". Add an API key in Settings to get explanations.');
+    const row = document.createElement('div');
+    row.className = 'starters';
+    row.setAttribute('role', 'group');
+    row.setAttribute('aria-label', 'Starter questions');
+    for (const q of STARTERS[dev ? 'dev' : 'user']) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'chip';
+      b.textContent = q;
+      b.onclick = () => { const i = this.$('input'); i.value = q; this.#autosize(); i.focus(); i.select(); };
+      row.append(b);
+    }
+    this.$('log').append(row);
   }
   #abortInFlight() {
     if (this.#pendingCtrl) {
@@ -457,7 +514,15 @@ class ExplainWidget extends HTMLElement {
     this.#applyMode();
     this.#renderReadiness();
     this.#persist();
-    if (mode === 'dev') this.#say('bot', 'Developer mode: select something with the target button, then choose a lens (What, How, Why, Design, Improve, Trace flow) — or just ask, e.g. "how does checkout work?".');
+    // Nothing asked yet: show this mode's welcome (and starters) instead of stacking a second greeting.
+    if (!this.msgs.some((x) => x.who === 'user')) {
+      this.msgs = [];
+      this.$('log').replaceChildren();
+      this.#welcome();
+      this.#persist();
+    } else if (mode === 'dev') {
+      this.#say('bot', 'Developer mode: select something with the target button, then choose a lens (What, How, Why, Design, Improve, Trace flow) to write an editable question, or just ask, e.g. "how does checkout work?".');
+    }
   }
   #applyMode() {
     const dev = this.mode === 'dev' && this.#devAvailable();
@@ -497,6 +562,9 @@ class ExplainWidget extends HTMLElement {
 
   // ---------- rendering ----------
   #render(who, text, sources, evidence, answerId) {
+    return this.#renderInto(who, text, sources, evidence, answerId);
+  }
+  #renderInto(who, text, sources, evidence, answerId) {
     const d = document.createElement('div');
     d.className = `msg ${who}`;
     d.dataset.who = who;
@@ -516,16 +584,18 @@ class ExplainWidget extends HTMLElement {
     if (who === 'bot' && evidence) d.append(this.#evidence(evidence, answerId));
     this.$('log').append(d);
     this.$('log').scrollTop = this.$('log').scrollHeight;
+    return d;
   }
   #say(who, text, sources, evidence, answerId) {
     const ev = evidence ? compactEvidence(evidence) : null;
     this.msgs.push({ who, text, ...(sources?.length ? { sources: sources.slice(0, 8) } : {}), ...(ev ? { evidence: ev } : {}), ...(answerId ? { answerId } : {}) });
-    this.#render(who, text, sources, ev, answerId);
+    const node = this.#render(who, text, sources, ev, answerId);
     this.#persist();
     if (who === 'bot' && this.settings.speak && 'speechSynthesis' in window) {
       speechSynthesis.cancel();
       speechSynthesis.speak(new SpeechSynthesisUtterance(text.replace(/[*`#]/g, '')));
     }
+    return node;
   }
   /** Confidence, flow coverage, gaps and the citation check, built with DOM nodes only (never HTML strings). */
   #evidence(ev, answerId) {
@@ -597,11 +667,12 @@ class ExplainWidget extends HTMLElement {
   }
   #thinking(on) {
     this.$('log').setAttribute('aria-busy', String(!!on));
+    queueMicrotask(() => this.#syncState());
     this.$('log').querySelector('.thinking')?.remove();
     if (on) {
       const d = document.createElement('div');
       d.className = 'thinking';
-      d.textContent = this.mode === 'dev' ? 'Reading the code…' : 'Thinking…';
+      d.textContent = this.mode === 'dev' ? 'Reading the code' : 'Thinking'; // the stylesheet animates the dots
       this.$('log').append(d);
       this.$('log').scrollTop = this.$('log').scrollHeight;
     }
@@ -674,13 +745,29 @@ class ExplainWidget extends HTMLElement {
   }
 
   /** Public: send a message as if typed. Queued behind anything still running. */
-  send(text, { lens } = {}) { return this.#enqueue(() => this.#sendNow(text, lens)); }
+  send(text, { lens } = {}) {
+    const epoch = this.#sessionEpoch;
+    // Shown immediately, even while an earlier answer is still loading.
+    const bubble = this.#say('user', text);
+    const waiting = this.#busy > 0;
+    if (waiting && bubble) { bubble.classList.add('queued'); bubble.title = 'Waiting for the previous answer'; }
+    this.#busy++;
+    return this.#enqueue(async () => {
+      try {
+        bubble?.classList.remove('queued');
+        if (bubble) bubble.title = '';
+        if (epoch !== this.#sessionEpoch) return; // New chat (or the panel closed) since it was sent
+        await this.#sendNow(text, lens, { shown: true });
+      } finally { this.#busy--; }
+    });
+  }
+  #busy = 0;
 
-  async #sendNow(text, lens) {
+  async #sendNow(text, lens, { shown = false } = {}) {
     const myEpoch = this.#sessionEpoch;
     await this.#ensureConfig();
     if (myEpoch !== this.#sessionEpoch) return;
-    this.#say('user', text);
+    if (!shown) this.#say('user', text);
     if (this.quiz) return this.#quizAnswer(text);
     if (isQuizRequest(text)) return this.#startQuiz();
     const intent = parseIntent(text);
