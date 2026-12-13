@@ -16,7 +16,9 @@
     "./quiz": "./src/quiz.js",
     "./server": "./server/explain-server.js",
     "./indexer": "./src/indexer/build.js",
-    "./retrieve": "./src/retrieve.js"
+    "./retrieve": "./src/retrieve.js",
+    "./trace": "./src/trace/register.js",
+    "./trace/install": "./src/trace/install.js"
   },
   "engines": {
     "node": ">=20"

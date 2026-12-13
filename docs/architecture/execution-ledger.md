@@ -15,9 +15,9 @@ Branch: `release/0.4.0-validation`. No pushes, no publishing. Owner decisions ar
 | 2 Remove User mode | 2a COMPLETE (below). 2b docked workspace: NOT STARTED |
 | 3 Rust foundation | COMPLETE for this machine (Windows x64). Linux/macOS: CI job added, NOT YET RUN |
 | 4 Rust indexing | not started (3 is done) |
-| 5 Runtime recorder | not started (does not need Rust; Node + browser) |
-| 6 Browser to backend correlation | not started (needs 5) |
-| 7 Trace storage | not started |
+| 5 Runtime recorder | Node side COMPLETE and verified; browser side NOT STARTED |
+| 6 Browser to backend correlation | server side COMPLETE (traceparent join with a trust rule); browser injection NOT STARTED |
+| 7 Trace storage | in-memory bounded store + ingest API done; SQLite persistence NOT STARTED |
 | 8 Unified harness | not started |
 | 9 Debugger UI | not started |
 | 10 Skills evaluation | not started |
@@ -54,8 +54,30 @@ Results: cargo test 8 pass; `npm test` 168 pass / 0 fail / 1 skipped (engine-pro
 Not verified: CI engine job on Linux/macOS (cannot run here); Node 20 and 24 with the engine tests.
 Not done in Phase 3: the engine does no code intelligence yet.
 
+## Phase 5 (Node side): execution recorder (verified)
+`src/trace/`: ids (W3C), ring (bounded, drop-oldest), redact (capture levels off/basic/detailed/values; shapes by default; secrets and PII scrubbed),
+schema (strict validation, provenance forced to "observed"), recorder (spans, AsyncLocalStorage context, sampling, async batched flush, failing sink never
+reaches the app), instrument (source transform: wraps function bodies so each call is a span with the real file:line; same-line insertion so no line moves;
+refuses any file whose output does not parse; preserves 'use strict'; skips generators, constructors, empty bodies, anonymous inline callbacks, and says so),
+node (http/https server spans, fetch + http.request client spans, trace id only sent to this machine or listed hosts, uncaughtExceptionMonitor, inspector logpoints
+that never pause), loader (ESM hook thread), install/register (`node --import explain-it-back/trace`), sink, store (in-memory, bounded, idempotent).
+Server: POST trace/ingest, GET trace/list, trace/get, trace/coverage, POST trace/clear; same access rule as the code; own rate limit; 2 MB body cap.
+CLI: `explain trace [--level ...] -- <command>`.
+Trust rule: an inbound traceparent is only believed from a loopback peer with no proxy header; anyone else gets a fresh trace.
+Verified with real processes: test/fixtures/trace-app (CJS + one ESM module) started with the preload, real HTTP, spans over HTTP to the real server:
+ browser-style request joins one trace through route, service and repository; observed file:line equals the static index for every function span;
+ validation failure shows the service was NOT reached; exception shows the throwing line; generator is reported as not instrumented; 20 concurrent requests
+ give 20 clean traces; forwarded/remote callers cannot choose a trace id; secrets and emails never reach the store at any level.
+Differential check: the whole existing unit suite, run with every project file instrumented at level "detailed" (about 530 functions), passes except
+trace-node.test.mjs, which by design cannot install tracing twice. Evidence that the transform preserves behaviour at scale.
+Results: `npm test` 210 pass / 0 fail / 1 skipped (trace-core 15, trace-instrument 9, trace-node 6, trace-e2e 12 new).
+Known limits (not hidden): Node only; JavaScript only (no TypeScript source, no JSX); libraries in node_modules are not instrumented; database drivers are not
+instrumented (DB work appears as the spans of the data-access functions); a hard kill loses the last unflushed batch (<= 250 ms); unhandledRejection is not
+observed (listening would change Node's behaviour); the browser has no async context, see the browser design notes below when implemented.
+Not measured yet: recording overhead (Phase 12).
+
 ## Blockers
 - None for Rust on this machine. The engine has only been built and run on Windows x64.
 
 ## Next exact action
-Commit Phase 3. Then Phase 4 (Rust indexing, JS/TS first, parity tests against the JS indexer), or Phase 2b workspace UI. Order: 4 first, because 2b's panels need real data.
+Commit this. Then the browser recorder (widget): trace a click, inject traceparent into the app's fetch/XHR, serve instrumented frontend JS, post spans, then Phase 9 UI. Then Phase 4 (Rust indexing, JS/TS first, parity tests against the JS indexer), or Phase 2b workspace UI. Order: 4 first, because 2b's panels need real data.

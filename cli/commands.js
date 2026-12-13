@@ -20,6 +20,9 @@ import { escapeAttr, escapeTags } from '../src/escape.js';
 import { formatSignals, scanSignals } from '../src/signals.js';
 import { KnowledgeEngine, contextProfile, hasKnowledge, openKnowledge } from '../src/knowledge/index.js';
 import { engineStatus, getEngineClient, stopEngine } from '../src/engine/index.js';
+import { LEVELS } from '../src/trace/redact.js';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { spawn } from 'node:child_process';
 
 export const DEFAULT_INDEX = '.explain/index.json';
 
@@ -721,3 +724,50 @@ export function cmdKnowledge({ sub = 'status', arg, indexPath, answerId, log = c
   } finally { engine.close(); }
 }
 
+
+// ---------- explain trace: run an app with execution recording ----------
+const NODE_LIKE = /^(node|nodejs|npm|npx|pnpm|yarn|tsx|ts-node|nodemon|bun)(\.exe|\.cmd)?$/i;
+
+/**
+ * Starts `command` with the tracing preload. Nothing about the app changes: the preload instruments project source as
+ * it loads and sends spans to the explain server. Returns the app's exit code.
+ */
+export async function cmdTrace({ command, level = 'basic', sample, server = 'http://127.0.0.1:4500', exclude, propagate, indexPath, log = console.log, env = process.env }) {
+  if (!command?.length) throw new Error('Usage: explain trace [--level basic|detailed|values] -- <command>   e.g.  explain trace -- node server.js');
+  if (!LEVELS.includes(level) || level === 'off') throw new Error(`--level must be one of: ${LEVELS.filter((l) => l !== 'off').join(', ')}`);
+  if (sample !== undefined && !(Number(sample) >= 0 && Number(sample) <= 1)) throw new Error('--sample must be a number from 0 to 1.');
+  const base = String(server).replace(/\/+$/, '');
+  const ingest = `${base}/explain/trace/ingest`;
+  const root = process.cwd();
+  // The token `explain init` saved next to the index, or the environment's.
+  const token = env.EXPLAIN_DEV_TOKEN || readDevToken(root) || undefined;
+  const exe = command[0].split(/[\\/]/).pop();
+  if (!NODE_LIKE.test(exe)) log(`Warning: "${exe}" is not a Node command. Only Node.js code is instrumented today; if it starts a Node process, that process is traced.`);
+  if (level === 'values') log('Capture level "values": argument and return VALUES are recorded (secret-looking keys, tokens, emails and long numbers are replaced). Use "basic" or "detailed" if unsure.');
+  // Is the server there? Spans are dropped (bounded) if it is not, never blocking the app.
+  try {
+    const r = await fetch(`${base}/explain/config`, { headers: token ? { 'x-explain-dev-token': token } : {}, signal: AbortSignal.timeout(2000) });
+    const cfg = await r.json();
+    if (!cfg.unlocked) log(`Warning: ${base} did not accept this machine (${cfg.access === 'off' ? 'developer access is off' : 'it needs the developer token'}); spans will be refused.`);
+    else log(`Recording to ${base} (level ${level}). Open the widget to inspect traces.`);
+  } catch (e) {
+    log(`Warning: no explain server at ${base} (${e.cause?.code || e.message}). Start it with: explain serve. The app runs, and recorded spans are held briefly and then dropped.`);
+  }
+  const register = pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'trace', 'register.js')).href;
+  const nodeOptions = `${env.NODE_OPTIONS ? `${env.NODE_OPTIONS} ` : ''}--import=${register}`;
+  const child = spawn(command[0], command.slice(1), {
+    stdio: 'inherit', shell: process.platform === 'win32' && /\.(cmd|bat)$/i.test(command[0]),
+    env: {
+      ...env, NODE_OPTIONS: nodeOptions, EXPLAIN_TRACE_LEVEL: level, EXPLAIN_TRACE_ROOT: root, EXPLAIN_TRACE_SINK: ingest,
+      ...(token ? { EXPLAIN_TRACE_TOKEN: token } : {}), ...(sample !== undefined ? { EXPLAIN_TRACE_SAMPLE: String(sample) } : {}),
+      ...(exclude ? { EXPLAIN_TRACE_EXCLUDE: exclude } : {}), ...(propagate ? { EXPLAIN_TRACE_PROPAGATE: propagate } : {}),
+    },
+  });
+  const forward = (sig) => () => { try { child.kill(sig); } catch { /* already gone */ } };
+  process.once('SIGINT', forward('SIGINT'));
+  process.once('SIGTERM', forward('SIGTERM'));
+  return new Promise((resolve, reject) => {
+    child.on('error', (e) => reject(new Error(`Could not start "${command[0]}": ${e.message}`)));
+    child.on('exit', (code, signal) => resolve(code ?? (signal ? 1 : 0)));
+  });
+}

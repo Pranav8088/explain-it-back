@@ -16,6 +16,7 @@ import { redact, redactPrompt } from '../src/redact.js';
 import { checkCitations } from '../src/citations.js';
 import { KnowledgeEngine, contextProfile, hasKnowledge, openKnowledge } from '../src/knowledge/index.js';
 import { engineStatus } from '../src/engine/index.js';
+import { createTraceStore } from '../src/trace/store.js';
 import { configProblemKind, llmFromEnv, llmProblem, providerReadiness, recoveryHintFor } from '../src/provider.js';
 
 export { llmFromEnv, llmProblem };
@@ -37,10 +38,13 @@ const STATIC = {
 };
 const STATIC_TYPES = { '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8' };
 const MAX_BODY = 200_000;
+// A recorder batch (up to 500 spans) is bigger than a question.
+const MAX_INGEST_BODY = 2_000_000;
+const INGEST_PER_MINUTE = 1200;
 // Oversized bodies are read and discarded up to this size so the client gets a clean 413; beyond it, cut off.
 const MAX_DRAIN = 8_000_000;
 const MAX_TRACKED_CLIENTS = 10_000;
-const ROUTE_METHODS = { config: ['GET', 'HEAD'], ask: ['POST'], overview: ['POST'], feedback: ['POST'], knowledge: ['POST'], observe: ['POST'], screen: ['POST'] };
+const ROUTE_METHODS = { config: ['GET', 'HEAD'], ask: ['POST'], overview: ['POST'], feedback: ['POST'], knowledge: ['POST'], observe: ['POST'], screen: ['POST'], 'trace/ingest': ['POST'], 'trace/list': ['GET'], 'trace/get': ['GET'], 'trace/coverage': ['GET'], 'trace/clear': ['POST'] };
 // Developer-only routes that read or write the knowledge graph and need no AI provider.
 const KNOWLEDGE_ROUTES = new Set(['feedback', 'knowledge', 'observe', 'screen']);
 // Lenses answered by the knowledge engine when there is one. Quiz and bug hunting keep their own context.
@@ -121,7 +125,7 @@ function send(res, status, data, headers = {}) {
   res.end(JSON.stringify(data));
 }
 
-async function readBody(req) {
+async function readBody(req, maxBody = MAX_BODY) {
   // JSON only: browsers cannot send it cross-site without a CORS preflight, so other sites cannot drive the API.
   const type = String(req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
   if (type !== 'application/json') throw httpError(415, 'Send the request as JSON (content-type: application/json).');
@@ -133,12 +137,12 @@ async function readBody(req) {
       // Too large: stop keeping it but keep reading (and discarding) up to a hard cap, so the client receives
       // the 413. Throwing here would destroy the stream mid-upload, and the client would see a connection reset.
       if (size > MAX_DRAIN) throw httpError(413, 'Request too large.');
-      if (size <= MAX_BODY) chunks.push(c);
+      if (size <= maxBody) chunks.push(c);
     }
   } catch (e) {
     throw e.status ? e : httpError(400, 'The request body was not received completely.');
   }
-  if (size > MAX_BODY) throw httpError(413, 'Request too large.');
+  if (size > maxBody) throw httpError(413, 'Request too large.');
   let body;
   try { body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'); } catch { throw httpError(400, 'Body must be JSON.'); }
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw httpError(400, 'Body must be a JSON object.');
@@ -252,6 +256,9 @@ export function createExplainHandler(o = {}) {
     return engine;
   };
   const profile = o.profile || contextProfile(llm || {});
+  // Recorded execution (spans from the instrumented app and from the browser). Bounded, validated on ingest.
+  const traces = o.traceStore || createTraceStore();
+  const ingestLimiter = createLimiter(maxClients, INGEST_PER_MINUTE);
 
   const corsHeaders = o.cors ? { 'access-control-allow-origin': o.cors, 'access-control-allow-headers': 'content-type, x-explain-dev-token', 'access-control-allow-methods': 'GET, POST, OPTIONS', vary: 'origin' } : {};
   const clientKey = (req) => {
@@ -356,6 +363,23 @@ export function createExplainHandler(o = {}) {
             engine: devUnlocked ? engineStatus() : undefined,
           },
         }, corsHeaders);
+        return true;
+      }
+      if (route.startsWith('trace/')) {
+        // Recorded executions can contain names of your code and request paths: same access as the code itself.
+        if (!checkDev(req, key)) { send(res, 403, { error: devRefusal() }, corsHeaders); return true; }
+        const q = new URL(req.url, 'http://x').searchParams;
+        if (route === 'trace/ingest') {
+          if (ingestLimiter.hit(key) > INGEST_PER_MINUTE) { send(res, 429, { error: 'Too many trace batches in a minute.' }, corsHeaders); return true; }
+          const body = await readBody(req, MAX_INGEST_BODY);
+          send(res, 200, traces.addBatch(body.events), corsHeaders);
+        } else if (route === 'trace/list') send(res, 200, { traces: traces.list({ limit: Number(q.get('limit')) || 50 }), stats: traces.stats() }, corsHeaders);
+        else if (route === 'trace/get') {
+          const t = traces.get(String(q.get('id') || ''));
+          if (!t) throw httpError(404, 'No such trace (it may have been evicted; the store is bounded).');
+          send(res, 200, { trace: t }, corsHeaders);
+        } else if (route === 'trace/coverage') send(res, 200, { files: traces.coverage() }, corsHeaders);
+        else send(res, 200, traces.clear(), corsHeaders);
         return true;
       }
       if (perMinute && requests.hit(key) > perMinute) { send(res, 429, { error: 'Too many questions in a minute. Wait a moment and try again.' }, corsHeaders); return true; }

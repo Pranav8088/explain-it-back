@@ -23,7 +23,7 @@ import { loadEnvFiles, runProviderOnboarding } from '../src/provider.js';
 import { QUIZ_RULES, parseQuizCommand, quizStart, quizTurn } from '../src/quiz.js';
 import { buildGraph } from './graph.js';
 import { cmdKnowledge, cmdKnowledgeBuild, cmdKnowledgeWatch } from './commands.js';
-import { DEFAULT_INDEX, cmdAsk, cmdBugs, cmdDoctor, cmdIndex, cmdInit, cmdOverview, cmdServe } from './commands.js';
+import { DEFAULT_INDEX, cmdAsk, cmdBugs, cmdDoctor, cmdIndex, cmdInit, cmdOverview, cmdServe, cmdTrace } from './commands.js';
 
 const HELP = `Get started (in your repo):
   explain init                  index the code, create a dev token, show where to paste the widget
@@ -40,6 +40,9 @@ Understand a whole codebase:
       --dev open|token|off      access (default: open on localhost, else token if set, else off)
       --dev-token <secret>      or EXPLAIN_DEV_TOKEN; developers enter it in the widget
       --cors <origin>           allow a widget on another domain
+  explain trace [-- cmd ...]    run your Node app with execution recording, e.g.  explain trace -- node server.js
+      --level basic|detailed|values   what is captured (default basic: no argument data; values is explicit opt-in, redacted)
+      --sample <0..1>  --server <url> (http://127.0.0.1:4500)  --exclude <dirs>  --propagate <hosts>
   explain ask "<question>"      e.g. "how does checkout work?"   --lens what|how|why|design|improve|flow
   explain overview              architecture, key design decisions, where to start, risks
 
@@ -207,6 +210,11 @@ async function main() {
       host: { type: 'string', default: '127.0.0.1' },
       dev: { type: 'string' },
       'dev-token': { type: 'string' },
+      level: { type: 'string' },
+      sample: { type: 'string' },
+      server: { type: 'string' },
+      exclude: { type: 'string' },
+      propagate: { type: 'string' },
       cors: { type: 'string' },
       static: { type: 'string' },
       lens: { type: 'string', default: 'explain' },
@@ -254,6 +262,11 @@ async function main() {
     };
     process.once('SIGINT', stop);
     process.once('SIGTERM', stop);
+    return;
+  }
+  if (cmd === 'trace') {
+    const code = await cmdTrace({ command: positionals.slice(1), level: values.level, sample: values.sample, server: values.server, exclude: values.exclude, propagate: values.propagate, indexPath: values.index });
+    process.exitCode = code;
     return;
   }
   if (cmd === 'ask') return console.log(await cmdAsk({ question: positionals.slice(1).join(' ') || values.question, indexPath: values.index, lens: values.lens, dryRun: values['dry-run'], knowledge: !values['no-knowledge'], fresh: !!values.fresh }));

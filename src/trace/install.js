@@ -1,0 +1,82 @@
+// Turns tracing on in THIS process: recorder, HTTP instrumentation, source instrumentation for CJS and ESM.
+// `node --import explain-it-back/trace app.js` does this from the environment (see register.js).
+import http from 'node:http';
+import https from 'node:https';
+import Module from 'node:module';
+import { MessageChannel } from 'node:worker_threads';
+import { relativeIfTraceable } from './loader.js';
+import { instrument } from './instrument.js';
+import { captureProcessErrors, createLogpoints, instrumentClients, instrumentServers, nodeContext } from './node.js';
+import { createRecorder } from './recorder.js';
+import { httpSink } from './sink.js';
+
+/**
+ * @param {object} o
+ * @param {string} [o.root]            project root; only files inside it are instrumented
+ * @param {'off'|'basic'|'detailed'|'values'} [o.level]
+ * @param {number} [o.sampleRate]
+ * @param {string} [o.sinkUrl]         the explain server's ingest URL
+ * @param {string} [o.token]           developer token for the ingest route
+ * @param {(batch: object[]) => any} [o.sink]  replaces the HTTP sink (tests)
+ * @param {string[]} [o.exclude]       project-relative folders to leave alone
+ * @param {string[]} [o.propagateHosts] hosts (besides this machine) that may receive the trace id
+ * @param {boolean} [o.sourceHooks=true] instrument project source as it loads (false: HTTP-level spans only)
+ */
+export function installTracing({ root = process.cwd(), level = 'basic', sampleRate = 1, sinkUrl, token, sink, exclude = [], propagateHosts = [], bufferSize, flushIntervalMs, sourceHooks = true } = {}) {
+  if (globalThis.__eib) throw new Error('explain-it-back tracing is already installed in this process');
+  const context = nodeContext();
+  const recorder = createRecorder({ source: 'node', context, level, sampleRate, pid: process.pid, bufferSize, flushIntervalMs, sink: sink || (sinkUrl ? httpSink(sinkUrl, { token }) : undefined) });
+  const undo = [];
+  globalThis.__eib = recorder;
+  undo.push(() => { delete globalThis.__eib; });
+  undo.push(instrumentServers({ recorder, context, http, https }));
+  undo.push(instrumentClients({ recorder, propagateHosts, http, https }));
+  undo.push(captureProcessErrors({ recorder }));
+
+  if (sourceHooks) {
+    // CommonJS: rewrite the source just before Node compiles it.
+    const origCompile = Module.prototype._compile;
+    Module.prototype._compile = function compile(content, filename) {
+      const rel = typeof filename === 'string' ? relativeIfTraceable(root, filename, exclude) : null;
+      if (rel) {
+        const out = instrument(content, rel);
+        recorder.manifest({ file: rel, functions: out.functions, skipped: out.skipped, whole: out.whole });
+        content = out.code;
+      }
+      return origCompile.call(this, content, filename);
+    };
+    undo.push(() => { if (Module.prototype._compile === compile) Module.prototype._compile = origCompile; });
+    // ESM: hooks run on a separate thread and report their manifests over a port.
+    const { port1, port2 } = new MessageChannel();
+    port1.on('message', (m) => recorder.manifest(m));
+    port1.unref();
+    Module.register(new URL('./loader.js', import.meta.url), { data: { port: port2, root, exclude }, transferList: [port2] });
+    undo.push(() => port1.close());
+  }
+  const onBeforeExit = () => { recorder.flush().catch(() => {}); };
+  process.on('beforeExit', onBeforeExit);
+  undo.push(() => process.off('beforeExit', onBeforeExit));
+  const logpoints = createLogpoints({ recorder });
+  return {
+    recorder, logpoints, context,
+    async uninstall() { await logpoints.close(); await recorder.close(); for (const f of undo.reverse()) f(); },
+  };
+}
+
+const num = (v, d) => { const n = Number(v); return Number.isFinite(n) ? n : d; };
+const list = (v) => String(v || '').split(',').map((s) => s.trim()).filter(Boolean);
+
+/** The same, configured from environment variables (what `explain trace` sets for the process it starts). */
+export function installFromEnv(env = process.env) {
+  if (env.EXPLAIN_TRACE_LEVEL === 'off') return null;
+  return installTracing({
+    root: env.EXPLAIN_TRACE_ROOT || process.cwd(),
+    level: env.EXPLAIN_TRACE_LEVEL || 'basic',
+    sampleRate: num(env.EXPLAIN_TRACE_SAMPLE, 1),
+    sinkUrl: env.EXPLAIN_TRACE_SINK || undefined,
+    token: env.EXPLAIN_TRACE_TOKEN || undefined,
+    exclude: list(env.EXPLAIN_TRACE_EXCLUDE),
+    propagateHosts: list(env.EXPLAIN_TRACE_PROPAGATE),
+    bufferSize: num(env.EXPLAIN_TRACE_BUFFER, undefined),
+  });
+}
