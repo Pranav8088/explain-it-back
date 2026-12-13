@@ -20,11 +20,25 @@ const CHAT_KEY = 'explain-it-back:chat';
 const SECRETS_KEY = 'explain-it-back:secrets';
 const QUIZ_LENGTH = 3;
 const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
-const DEV_LENSES = [
+// Question lenses fill the message box with an editable question; tools act immediately.
+const ASK_LENSES = [
   ['explain', 'Explain'], ['what', 'What'], ['how', 'How'], ['why', 'Why'], ['design', 'Design'],
-  ['improve', 'Improve'], ['bugs', 'Find bugs'], ['flow', 'Trace flow'], ['quiz', 'Quiz me'], ['overview', 'Architecture'],
-  ['record', '⏺ Record a click'], ['screen', '🗺 Map this screen'],
+  ['improve', 'Improve'], ['bugs', 'Find bugs'], ['flow', 'Trace flow'],
 ];
+const TOOL_LENSES = [['overview', 'Architecture'], ['quiz', 'Quiz me'], ['record', '⏺ Record a click'], ['screen', '🗺 Map this screen']];
+const DEV_LENSES = [...ASK_LENSES, ...TOOL_LENSES];
+const LENS_LABEL = Object.fromEntries(DEV_LENSES);
+const LENS_QUESTION = {
+  explain: (s) => `Explain ${s}.`,
+  what: (s) => `What does ${s} do?`,
+  how: (s) => `How does ${s} work, step by step?`,
+  why: (s) => `Why is ${s} built this way?`,
+  design: (s) => `What are the design and engineering decisions behind ${s}?`,
+  improve: (s) => `How could ${s} be made better?`,
+  flow: (s) => `Trace the full flow of ${s}, end to end.`,
+  bugs: (s) => `Find bugs in ${s} and the code it runs.`,
+};
+const DEFAULT_PLACEHOLDER = 'Ask, or say "go to pricing"';
 
 // All styling lives in widget/explain-widget.css (design tokens, light/dark themes, responsive rules).
 const STYLESHEET = new URL('./explain-widget.css', import.meta.url).href;
@@ -34,19 +48,42 @@ const ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16a2 2 0
 
 const isTypedField = (el) => /^(input|textarea|select)$/i.test(el?.tagName || '') && !['submit', 'button', 'reset', 'image'].includes(String(el.type || '').toLowerCase());
 
+const INLINE_EVENTS = ['onclick', 'onsubmit', 'onchange', 'oninput'];
+
 /** What the server needs to find a clicked element in the code. */
 export function describeElement(el) {
+  if (!el || !el.tagName) return null;
   const target = el.closest?.('button, a, input, select, textarea, label, [id], [data-testid], [data-test], [data-cy], [role], [aria-label], h1, h2, h3, h4') || el;
   const attr = (n) => target.getAttribute?.(n) || undefined;
+  const connected = target.isConnected !== false;
   // Context that tells apart identical buttons ("Save" in Edit Item vs Add User): dialog title, nearest heading, form labels.
   const near = [];
   const txt = (n) => n?.textContent?.replace(/\s+/g, ' ').trim();
-  const dialog = target.closest?.('[role="dialog"], dialog, [aria-modal="true"]');
+  const dialog = connected ? target.closest?.('[role="dialog"], dialog, [aria-modal="true"]') : null;
   if (dialog) near.push(dialog.getAttribute('aria-label'), txt(dialog.querySelector('h1, h2, h3, h4, [role="heading"]')));
-  const form = target.closest?.('form');
+  const form = connected ? target.closest?.('form') : null;
   if (form) near.push(form.getAttribute('aria-label'), ...[...form.querySelectorAll('label, legend')].slice(0, 4).map(txt));
-  const headings = [...document.querySelectorAll('h1, h2, h3, h4')].filter((h) => h.compareDocumentPosition(target) & Node.DOCUMENT_POSITION_FOLLOWING);
-  near.push(txt(headings.at(-1)));
+  if (connected && typeof document !== 'undefined') {
+    const headings = [...document.querySelectorAll('h1, h2, h3, h4')].filter((h) => h.compareDocumentPosition(target) & Node.DOCUMENT_POSITION_FOLLOWING);
+    near.push(txt(headings.at(-1)));
+  }
+  const path = [];
+  if (connected) {
+    let cur = target.parentElement;
+    while (cur && path.length < 4 && cur !== document.body && cur !== document.documentElement) {
+      const tag = cur.tagName.toLowerCase();
+      const id = cur.id ? `#${cur.id}` : '';
+      const role = !id && cur.getAttribute?.('role') ? `[role="${cur.getAttribute('role')}"]` : '';
+      path.push(`${tag}${id}${role}`.slice(0, 60));
+      cur = cur.parentElement;
+    }
+  }
+  const classes = typeof target.className === 'string'
+    ? target.className.trim().split(/\s+/).filter(Boolean).slice(0, 8).map((c) => c.slice(0, 40))
+    : undefined;
+  const events = INLINE_EVENTS
+    .map((n) => (attr(n) ? `${n}: ${attr(n).replace(/\s+/g, ' ').trim().slice(0, 60)}` : null))
+    .filter(Boolean);
   return {
     near: [...new Set(near.filter((s) => s && s.length <= 80))].slice(0, 6),
     tag: target.tagName?.toLowerCase(),
@@ -58,15 +95,31 @@ export function describeElement(el) {
     name: attr('name'),
     placeholder: attr('placeholder'),
     href: attr('href'),
+    role: attr('role'),
+    type: attr('type'),
+    ...(classes?.length ? { classes } : {}),
+    ...(path.length ? { path } : {}),
+    ...(events.length ? { events } : {}),
+    ...(form && form !== target ? { form: { id: form.id || undefined, ariaLabel: form.getAttribute('aria-label') || undefined, name: form.getAttribute('name') || undefined } } : {}),
   };
 }
 
 class ExplainWidget extends HTMLElement {
+  #pickStop = null;
+  #configSeq = 0;
+  #configPromise = null;
+  #reqSeq = 0;
+  #pendingCtrl = null;
+  #sessionEpoch = 0;
+  #activeRec = null;
+
   connectedCallback() {
     if (this.shadowRoot) return;
     this.history = [];
     this.msgs = [];
     this.selected = null;
+    this.selectedSnapshot = null;
+    this.picking = false;
     this.server = this.getAttribute('server')?.replace(/\/+$/, '') || null;
     this.config = null;
     this.settings = this.#load(localStorage, SETTINGS_KEY, {});
@@ -77,7 +130,7 @@ class ExplainWidget extends HTMLElement {
       <link rel="stylesheet" href="${STYLESHEET}">
       <button id="fab" aria-label="Open assistant" aria-expanded="false" aria-controls="panel" title="Ask about this page" hidden>${ICON}</button>
       <div id="pick-outline" hidden aria-hidden="true"></div>
-      <section id="panel" hidden aria-label="Page assistant">
+      <section id="panel" hidden aria-label="Page assistant" data-state="IDLE">
         <header><span>Explain this</span>
           <div id="modes" role="group" aria-label="Mode" hidden>
             <button id="mode-user" aria-pressed="true" title="Help using the app">User</button>
@@ -86,7 +139,8 @@ class ExplainWidget extends HTMLElement {
           <button id="gear" aria-label="Settings" aria-expanded="false" aria-controls="settings" title="Settings">⚙</button>
           <button id="close" aria-label="Close">✕</button></header>
         <div id="settings" hidden>
-          <label data-direct>Provider <select id="provider"><option value="anthropic">Anthropic</option><option value="openai">OpenAI</option></select></label>
+          <label data-direct>Provider <select id="provider"><option value="gemini">Google Gemini</option><option value="openai">OpenAI</option><option value="anthropic">Anthropic Claude</option><option value="openai-compatible">OpenAI-compatible / custom</option></select></label>
+          <label data-direct data-baseurl>Base URL <input id="baseurl" placeholder="https://... (for OpenAI-compatible / local)"></label>
           <label data-direct>API key <input id="key" type="password" autocomplete="off" placeholder="stored only in this browser"></label>
           <label data-direct>Model <input id="model" placeholder="default"></label>
           <label data-server>Developer token <input id="devtoken" type="password" autocomplete="off" placeholder="unlocks Dev mode"></label>
@@ -94,15 +148,23 @@ class ExplainWidget extends HTMLElement {
           <label><input id="speak" class="eib-check" type="checkbox"> Read answers aloud</label>
           <button id="save">Save</button>
         </div>
+        <div id="readiness" hidden role="status" aria-live="polite"></div>
         <div id="lenses" hidden role="toolbar" aria-label="Explain lenses"></div>
-        <div id="target" hidden></div>
+        <div id="target" hidden><span id="target-label"></span><button id="target-clear" type="button" aria-label="Clear selected element" title="Clear selection">✕</button></div>
         <div id="log" role="log" aria-live="polite"></div>
         <footer>
-          <button id="pick" title="Pick an element to explain" aria-label="Pick an element">🎯</button>
-          <button id="quiz" title="Quiz me: explain it back" aria-label="Quiz me">🧠</button>
-          <button id="mic" title="Speak" aria-label="Speak" hidden>🎤</button>
-          <input id="input" placeholder='Ask, or say "go to pricing"' aria-label="Message">
-          <button id="send" aria-label="Send">➤</button>
+          <div id="composer-lens" class="composer-lens" hidden>
+            <span class="composer-lens__label">Lens: <strong id="composer-lens-name"></strong></span>
+            <span class="composer-lens__hint" id="composer-hint">Edit the question, then press Enter. Shift+Enter for a new line, Esc to remove the lens.</span>
+            <button id="composer-lens-clear" type="button" aria-label="Remove lens" title="Remove lens">✕</button>
+          </div>
+          <div class="composer-row">
+            <button id="pick" title="Pick an element to explain" aria-label="Pick an element">🎯</button>
+            <button id="quiz" title="Quiz me: explain it back" aria-label="Quiz me">🧠</button>
+            <button id="mic" title="Speak" aria-label="Speak" hidden>🎤</button>
+            <textarea id="input" rows="1" placeholder='Ask, or say "go to pricing"' aria-label="Message" aria-describedby="composer-hint"></textarea>
+            <button id="send" aria-label="Send">➤</button>
+          </div>
         </footer>
       </section>`;
     const $ = (id) => root.getElementById(id);
@@ -112,15 +174,47 @@ class ExplainWidget extends HTMLElement {
     sheet.addEventListener('load', reveal, { once: true });
     sheet.addEventListener('error', reveal, { once: true });
     setTimeout(reveal, 1500);
-    // Keyboard: Escape closes the panel and returns focus to the launcher.
-    $('panel').addEventListener('keydown', (e) => { if (e.key === 'Escape' && !this.picking) { this.#toggle(false); $('fab').focus(); } });
+    // Keyboard: Escape cancels the active transient interaction first (picker, recorder, settings), else closes the panel.
+    $('panel').addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape') return;
+      if (this.picking) {
+        e.preventDefault();
+        e.stopPropagation();
+        this.#stopPick();
+        this.#say('bot', 'Element selection cancelled.');
+        $('input').focus();
+        return;
+      }
+      if (this.recorder?.active) {
+        e.preventDefault();
+        e.stopPropagation();
+        this.recorder.cancel();
+        return;
+      }
+      if (!$('settings').hidden) {
+        e.preventDefault();
+        e.stopPropagation();
+        $('settings').hidden = true;
+        $('gear').setAttribute('aria-expanded', 'false');
+        $('gear').focus();
+        return;
+      }
+      this.#toggle(false);
+      $('fab').focus();
+    });
     $('fab').onclick = () => this.#toggle();
     $('close').onclick = () => this.#toggle(false);
     $('gear').onclick = () => { $('settings').hidden = !$('settings').hidden; $('gear').setAttribute('aria-expanded', String(!$('settings').hidden)); };
     $('save').onclick = () => this.#saveSettings();
     $('send').onclick = () => this.#submit();
-    $('input').onkeydown = (e) => e.key === 'Enter' && this.#submit();
-    $('pick').onclick = () => this.#startPick();
+    $('input').onkeydown = (e) => {
+      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); this.#submit(); return; }
+      if (e.key === 'Escape' && this.composeLens) { e.preventDefault(); e.stopPropagation(); this.#setComposeLens(null, { keepText: true }); }
+    };
+    $('input').oninput = () => this.#autosize();
+    $('composer-lens-clear').onclick = () => { this.#setComposeLens(null, { keepText: true }); $('input').focus(); };
+    $('pick').onclick = () => this.#togglePick();
+    $('target-clear').onclick = () => this.#clearSelection();
     $('quiz').onclick = () => (this.quiz ? this.send('stop quiz') : this.send('quiz me'));
     $('mode-user').onclick = () => this.#setMode('user');
     $('mode-dev').onclick = () => this.#setMode('dev');
@@ -130,15 +224,36 @@ class ExplainWidget extends HTMLElement {
     }
     for (const lbl of root.querySelectorAll('[data-direct]')) lbl.hidden = !!this.server;
     for (const lbl of root.querySelectorAll('[data-server]')) lbl.hidden = !this.server;
-    for (const [lens, label] of DEV_LENSES) {
-      const b = document.createElement('button');
-      b.textContent = label;
-      b.dataset.lens = lens;
-      b.onclick = () => this.#runLens(lens);
-      $('lenses').append(b);
+    for (const [group, list] of [['Ask', ASK_LENSES], ['Tools', TOOL_LENSES]]) {
+      const g = document.createElement('div');
+      g.className = 'lens-group';
+      g.setAttribute('role', 'group');
+      g.setAttribute('aria-label', group === 'Ask' ? 'Ask with a lens (editable before sending)' : 'Tools');
+      const title = document.createElement('span');
+      title.className = 'lens-group__title';
+      title.textContent = group;
+      g.append(title);
+      for (const [lens, label] of list) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.textContent = label;
+        b.dataset.lens = lens;
+        if (group === 'Ask') { b.setAttribute('aria-pressed', 'false'); b.title = `Write a "${label}" question you can edit before sending`; }
+        b.onclick = () => this.#runLens(lens);
+        g.append(b);
+      }
+      $('lenses').append(g);
     }
     $('provider').value = this.settings.provider || this.getAttribute('provider') || 'anthropic';
+    $('baseurl').value = this.settings.baseUrl || this.getAttribute('base-url') || '';
     $('model').value = this.settings.model || this.getAttribute('model') || '';
+    const syncBaseUrlField = () => {
+      const p = $('provider').value;
+      const row = root.querySelector('[data-baseurl]');
+      if (row) row.hidden = !!this.server || (p !== 'openai-compatible' && p !== 'openai');
+    };
+    $('provider').onchange = syncBaseUrlField;
+    syncBaseUrlField();
     $('speak').checked = !!this.settings.speak;
     $('remember').checked = !!this.secrets.remember;
 
@@ -188,49 +303,141 @@ class ExplainWidget extends HTMLElement {
       sessionStorage.setItem(CHAT_KEY, JSON.stringify({ open: !this.$('panel').hidden, msgs: this.msgs.slice(-30), quiz: this.quiz, mode: this.mode, lastAnswerId: this.lastAnswerId }));
     } catch {}
   }
-  disconnectedCallback() { this.recorder?.cancel(); }
+  disconnectedCallback() {
+    this.#sessionEpoch++;
+    this.#abortInFlight();
+    this.#cancelTransient();
+  }
+  #syncState() {
+    const panel = this.$('panel');
+    if (!panel) return;
+    let state = 'IDLE';
+    if (!panel.hidden) {
+      if (this.picking) state = 'ELEMENT_PICKING';
+      else if (this.recorder?.active) state = 'RECORDING';
+      else if (this.#pendingCtrl) state = 'AI_REQUEST_PENDING';
+      else if (this.quiz) state = 'QUIZ_ACTIVE';
+      else if (this.mode === 'dev' && this.#currentElement()) state = 'LENS_SELECTION';
+      else if (this.mode === 'dev') state = 'DEVELOPER_MODE';
+      else state = 'CHAT_OPEN';
+    }
+    panel.dataset.state = state;
+  }
+  #cancelTransient() {
+    this.#stopPick();
+    this.recorder?.cancel();
+    this.#stopListening();
+    this.#syncState();
+  }
+  #abortInFlight() {
+    if (this.#pendingCtrl) {
+      this.#pendingCtrl.abort();
+      this.#pendingCtrl = null;
+    }
+    this.#thinking(false);
+    this.#syncState();
+  }
   #toggle(open = this.$('panel').hidden) {
-    if (!open) this.recorder?.cancel();
+    if (!open) {
+      this.#sessionEpoch++;
+      this.#abortInFlight();
+      this.#cancelTransient();
+    }
     this.$('panel').hidden = !open;
     this.$('fab').setAttribute('aria-expanded', String(!!open));
     if (open) this.$('input').focus();
+    this.#syncState();
     this.#persist();
   }
   #saveSettings() {
     const $ = this.$;
-    this.settings = { provider: $('provider').value, model: $('model').value.trim(), speak: $('speak').checked };
+    this.settings = { provider: $('provider').value, baseUrl: $('baseurl').value.trim(), model: $('model').value.trim(), speak: $('speak').checked };
     this.secrets = { apiKey: $('key').value || this.secrets.apiKey || '', devToken: $('devtoken').value || this.secrets.devToken || '', remember: $('remember').checked };
     try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(this.settings)); } catch {}
     this.#storeSecrets(this.secrets);
     $('key').value = '';
     $('devtoken').value = '';
     $('settings').hidden = true;
+    $('gear').setAttribute('aria-expanded', 'false');
     if (this.server) {
       this.#say('bot', this.secrets.devToken ? `Saved. Developer token kept ${this.secrets.remember ? 'on this device' : 'for this tab only'}.` : 'Saved.');
       this.#loadConfig();
     } else {
-      this.#say('bot', this.secrets.apiKey ? `Saved. AI explanations are on (key kept ${this.secrets.remember ? 'on this device' : 'for this tab only'}).` : 'Saved. No API key yet, so only navigation commands work.');
+      const hasDirect = this.#canAsk();
+      this.#say('bot', hasDirect ? `Saved. AI explanations are on (${this.secrets.apiKey ? `key kept ${this.secrets.remember ? 'on this device' : 'for this tab only'}` : 'local endpoint'}).` : 'Saved. No API key yet, so only navigation commands work.');
     }
   }
-  async #loadConfig() {
-    try {
-      const res = await fetch(`${this.server}/config`, { headers: this.#headers() });
-      this.config = await res.json();
-    } catch {
-      this.config = null;
+  #loadConfig() {
+    const seq = ++this.#configSeq;
+    const p = (async () => {
+      try {
+        const res = await fetch(`${this.server}/config`, { headers: this.#headers() });
+        const data = await res.json();
+        if (seq !== this.#configSeq) return;
+        this.config = data;
+      } catch {
+        if (seq !== this.#configSeq) return;
+        this.config = null;
+      }
+      this.#applyMode();
+      this.#renderReadiness();
+    })();
+    this.#configPromise = p;
+    return p;
+  }
+  async #ensureConfig() {
+    if (this.server && this.#configPromise) await this.#configPromise;
+  }
+  #renderReadiness() {
+    const el = this.$('readiness');
+    if (!el) return;
+    if (!this.server) { el.hidden = true; return; }
+    const r = this.config?.readiness?.ai;
+    if (!r) {
+      if (this.config === null && this.#configSeq > 0) {
+        el.dataset.status = 'unavailable';
+        el.textContent = 'Assistant server unreachable. Check that the server is running.';
+        el.hidden = false;
+      } else {
+        el.hidden = true;
+      }
+      return;
     }
-    this.#applyMode();
+    const show = this.mode === 'dev' || !r.configured || r.status === 'error' || r.status === 'unavailable';
+    if (!show) { el.hidden = true; return; }
+    el.dataset.status = r.status || 'configured';
+    const pname = r.providerName || r.provider;
+    const label = pname ? `${pname}${r.model ? ` (${r.model})` : ''}` : 'none';
+    if (r.status === 'ready') {
+      el.textContent = `AI: ready · ${label}`;
+    } else if (r.status === 'configured') {
+      el.textContent = `AI: configured · ${label} (not yet tested)`;
+    } else if (r.status === 'not_configured') {
+      el.textContent = 'AI: not configured — offline features (navigation, Map this screen, Record a click) still work.';
+    } else {
+      el.textContent = `AI ${r.status}: ${r.message}${r.hint ? ` ${r.hint}` : ''}`;
+    }
+    el.hidden = false;
   }
   #devAvailable() {
     return !!this.server && !!this.config && this.config.modes?.dev !== 'off';
   }
-  #setMode(mode) {
-    if (mode === 'dev' && this.config?.modes?.dev === 'token' && !this.secrets.devToken) {
+  async #setMode(mode) {
+    await this.#ensureConfig();
+    if (mode === 'dev' && this.config?.modes?.dev === 'token' && !this.secrets.devToken && !this.config?.devUnlocked) {
       this.$('settings').hidden = false;
+      this.$('gear').setAttribute('aria-expanded', 'true');
       return this.#say('bot', 'Developer mode needs the developer token from your team. Enter it in ⚙ settings.');
+    }
+    if (mode !== this.mode) {
+      this.#sessionEpoch++;
+      this.#abortInFlight();
+      this.#cancelTransient();
+      if (this.quiz) this.#setQuiz(null);
     }
     this.mode = mode;
     this.#applyMode();
+    this.#renderReadiness();
     this.#persist();
     if (mode === 'dev') this.#say('bot', 'Developer mode: pick something with 🎯, then choose a lens (What, How, Why, Design, Improve, Trace flow) — or just ask, e.g. "how does checkout work?".');
   }
@@ -243,12 +450,29 @@ class ExplainWidget extends HTMLElement {
     this.$('lenses').hidden = !dev;
     this.$('panel').querySelector('header span').textContent = dev ? 'How this works (dev)' : 'Explain this';
     this.#showTarget();
+    this.#syncState();
+  }
+  #currentElement() {
+    if (!this.selected && !this.selectedSnapshot) return null;
+    if (this.selected && this.selected.isConnected !== false) {
+      this.selectedSnapshot = describeElement(this.selected);
+      return this.selectedSnapshot;
+    }
+    return this.selectedSnapshot ? { ...this.selectedSnapshot, detached: true } : null;
+  }
+  #clearSelection() {
+    this.selected = null;
+    this.selectedSnapshot = null;
+    this.#showTarget();
+    this.#syncState();
   }
   #showTarget() {
+    queueMicrotask(() => this.#refreshComposeLens());
     const t = this.$('target');
-    if (this.selected && this.mode === 'dev') {
-      const d = describeElement(this.selected);
-      t.textContent = `Selected: <${d.tag}> ${d.text ? `"${d.text.slice(0, 50)}"` : d.id ? `#${d.id}` : ''}`;
+    const lbl = this.$('target-label');
+    const d = this.#currentElement();
+    if (d && this.mode === 'dev') {
+      lbl.textContent = `Selected: <${d.tag}> ${d.text ? `"${d.text.slice(0, 50)}"` : d.id ? `#${d.id}` : ''}${d.detached ? ' (re-rendered)' : ''}`;
       t.hidden = false;
     } else t.hidden = true;
   }
@@ -369,8 +593,59 @@ class ExplainWidget extends HTMLElement {
   async #submit() {
     const text = this.$('input').value.trim();
     if (!text) return;
+    const lens = this.composeLens || undefined;
     this.$('input').value = '';
-    await this.send(text);
+    this.#setComposeLens(null);
+    this.#autosize();
+    await this.send(text, lens ? { lens } : {});
+  }
+
+  // ---------- composer: editable lens questions ----------
+  /** The question a lens writes for the current subject (picked element or the screen). */
+  #lensQuestion(lens) {
+    const d = this.#currentElement();
+    const subject = d ? `this <${d.tag}>${d.text ? ` "${d.text.slice(0, 40)}"` : ''}` : 'this screen';
+    return LENS_QUESTION[lens](subject);
+  }
+  /**
+   * Chooses (or clears) the lens for the next message. Choosing one writes its question into the message box,
+   * selected, so the user can edit or replace it; nothing is sent until they press Enter.
+   */
+  #setComposeLens(lens, { keepText = false } = {}) {
+    const $ = this.$;
+    const input = $('input');
+    const untouched = !input.value.trim() || input.value === this.composeTemplate;
+    this.composeLens = lens || null;
+    for (const b of this.shadowRoot.querySelectorAll('#lenses button[aria-pressed]')) b.setAttribute('aria-pressed', String(b.dataset.lens === lens));
+    $('composer-lens').hidden = !lens;
+    if (!lens) {
+      if (!keepText && untouched) input.value = '';
+      this.composeTemplate = null;
+      input.placeholder = this.quiz ? input.placeholder : DEFAULT_PLACEHOLDER;
+      this.#autosize();
+      return;
+    }
+    $('composer-lens-name').textContent = LENS_LABEL[lens];
+    const q = this.#lensQuestion(lens);
+    // Never overwrite what the user has typed themselves.
+    if (untouched) { input.value = q; this.composeTemplate = q; }
+    this.#autosize();
+    input.focus();
+    if (untouched) input.select();
+  }
+  /** A new element was picked: an unedited lens question follows it. */
+  #refreshComposeLens() {
+    if (!this.composeLens) return;
+    const input = this.$('input');
+    if (input.value !== this.composeTemplate) return;
+    const q = this.#lensQuestion(this.composeLens);
+    input.value = q;
+    this.composeTemplate = q;
+    this.#autosize();
+  }
+  #autosize() {
+    const input = this.$('input');
+    input.style.setProperty('--eib-input-rows', String(Math.min(6, Math.max(1, input.value.split('\n').length + Math.floor(input.value.length / 60)))));
   }
 
   /** Runs conversation steps strictly in order, so overlapping sends cannot interleave history or the quiz. */
@@ -384,6 +659,9 @@ class ExplainWidget extends HTMLElement {
   send(text, { lens } = {}) { return this.#enqueue(() => this.#sendNow(text, lens)); }
 
   async #sendNow(text, lens) {
+    const myEpoch = this.#sessionEpoch;
+    await this.#ensureConfig();
+    if (myEpoch !== this.#sessionEpoch) return;
     this.#say('user', text);
     if (this.quiz) return this.#quizAnswer(text);
     if (isQuizRequest(text)) return this.#startQuiz();
@@ -394,77 +672,120 @@ class ExplainWidget extends HTMLElement {
       if (!this.#canAsk()) return this.#say('bot', r.message);
     }
     if (!this.#canAsk()) {
-      return this.#say('bot', 'Add an API key in ⚙ settings so I can explain this. Navigation commands like "go to pricing" work without one.');
+      return this.#say('bot', this.#cannotAskMessage('explain this'));
     }
     this.history.push({ role: 'user', content: text });
     try {
       const { text: answer, sources, evidence, answerId } = await this.#ask({ messages: this.history.slice(-10), lens: lens || 'explain' });
+      if (myEpoch !== this.#sessionEpoch) { this.history.pop(); return; }
       this.history.push({ role: 'assistant', content: answer });
       if (answerId) this.lastAnswerId = answerId;
       this.#say('bot', answer, sources, evidence, answerId);
     } catch (e) {
       this.history.pop();
+      if (e?.name === 'AbortError' || e?.code === 'cancelled' || myEpoch !== this.#sessionEpoch) return;
       this.#say('err', String(e.message || e));
     }
   }
   #canAsk() {
-    return !!(this.server || this.secrets.apiKey || this.getAttribute('proxy-url'));
+    if (this.server) return !(this.config && this.config.ai === false);
+    const p = this.settings.provider || this.getAttribute('provider') || 'anthropic';
+    const base = this.settings.baseUrl || this.getAttribute('base-url');
+    return !!(this.secrets.apiKey || this.getAttribute('proxy-url') || (base && (p === 'openai-compatible' || p === 'openai')));
+  }
+  #cannotAskMessage(action = 'answer this') {
+    if (this.server && this.config?.readiness?.ai) {
+      const r = this.config.readiness.ai;
+      return `${r.message}${r.hint ? ` ${r.hint}` : ''} Navigation${this.mode === 'dev' ? ', Map this screen, and Record a click' : ''} still work without AI.`;
+    }
+    return this.server
+      ? `The server has no AI provider configured to ${action}. Set ANTHROPIC_API_KEY, OPENAI_API_KEY or OPENAI_BASE_URL on the server.`
+      : `Add an API key in ⚙ settings so I can ${action}. Navigation commands like "go to pricing" work without one.`;
   }
   #headers() {
     return { 'content-type': 'application/json', ...(this.secrets.devToken ? { 'x-explain-dev-token': this.secrets.devToken } : {}) };
   }
   #page() {
-    const ctx = collectPageContext(document, window, { selected: this.selected });
-    return { url: ctx.url, title: ctx.title, headings: ctx.headings, controls: ctx.controls, text: ctx.text, selected: ctx.selected && { tag: ctx.selected.tag, text: ctx.selected.text } };
+    const el = this.selected && this.selected.isConnected !== false ? this.selected : null;
+    const ctx = collectPageContext(document, window, { selected: el });
+    const snap = !el && this.selectedSnapshot ? { tag: this.selectedSnapshot.tag, text: (this.selectedSnapshot.text || '').slice(0, 1500) } : null;
+    return { url: ctx.url, title: ctx.title, headings: ctx.headings, controls: ctx.controls, text: ctx.text, selected: (ctx.selected && { tag: ctx.selected.tag, text: ctx.selected.text }) || snap || undefined };
   }
 
   /** One AI call. Server mode adds retrieval over the code index; direct mode uses page context only. */
   async #ask({ messages, lens = 'explain', extraSystem = '', focus, route = 'ask' }) {
+    this.#abortInFlight();
+    const mySeq = ++this.#reqSeq;
+    const ctrl = new AbortController();
+    this.#pendingCtrl = ctrl;
+    this.#syncState();
     this.#thinking(true);
     try {
       if (this.server) {
+        const el = this.#currentElement();
+        this.#showTarget();
         const res = await fetch(`${this.server}/${route}`, {
           method: 'POST',
           headers: this.#headers(),
-          body: JSON.stringify({ mode: this.mode, lens, messages, page: this.#page(), element: this.selected ? describeElement(this.selected) : undefined, focus, lastAnswerId: this.lastAnswerId || undefined }),
+          signal: ctrl.signal,
+          body: JSON.stringify({ mode: this.mode, lens, messages, page: this.#page(), element: el || undefined, focus, lastAnswerId: this.lastAnswerId || undefined }),
         });
         const data = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+        if (!res.ok) {
+          if (res.status >= 500 || res.status === 429) this.#loadConfig();
+          throw new Error(data.error || `Request failed (${res.status})`);
+        }
+        if (this.config?.readiness?.ai && !this.config.readiness.ai.connected) this.#loadConfig();
         return { text: data.text ?? '', sources: data.sources || [], evidence: data.evidence || null, answerId: data.answerId || null };
       }
       const provider = this.settings.provider || this.getAttribute('provider') || 'anthropic';
+      const el = this.selected && this.selected.isConnected !== false ? this.selected : null;
       const text = await ask({
         provider,
         apiKey: this.secrets.apiKey,
+        baseUrl: this.settings.baseUrl || this.getAttribute('base-url') || undefined,
         model: this.settings.model || this.getAttribute('model') || defaultModel(provider),
         proxyUrl: this.getAttribute('proxy-url') || undefined,
         browser: true,
-        system: buildSystemPrompt(collectPageContext(document, window, { selected: this.selected })) + extraSystem,
+        signal: ctrl.signal,
+        system: buildSystemPrompt(collectPageContext(document, window, { selected: el })) + extraSystem,
         messages,
       });
       return { text, sources: [] };
     } finally {
-      this.#thinking(false);
+      if (mySeq === this.#reqSeq) {
+        if (this.#pendingCtrl === ctrl) this.#pendingCtrl = null;
+        this.#thinking(false);
+        this.#syncState();
+      }
     }
   }
 
   /** Dev lens buttons: ask about the picked element (or the page) through one lens. */
   async #runLens(lens) {
     if (lens === 'quiz') return this.send('quiz me');
-    if (lens === 'record') return this.#recordClick();
+    if (lens === 'record') return this.#enqueue(() => this.#recordClick());
     if (lens === 'screen') return this.#enqueue(() => this.#mapScreen());
     if (lens === 'overview') {
       return this.#enqueue(async () => {
+        const myEpoch = this.#sessionEpoch;
+        await this.#ensureConfig();
+        if (myEpoch !== this.#sessionEpoch) return;
         this.#say('user', 'Give me the architecture overview.');
+        if (!this.#canAsk()) return this.#say('bot', this.#cannotAskMessage('explain the architecture'));
         try {
           const { text, sources } = await this.#ask({ messages: [{ role: 'user', content: 'Give me the architecture overview.' }], route: 'overview' });
+          if (myEpoch !== this.#sessionEpoch) return;
           this.#say('bot', text, sources);
-        } catch (e) { this.#say('err', String(e.message || e)); }
+        } catch (e) {
+          if (e?.name === 'AbortError' || e?.code === 'cancelled' || myEpoch !== this.#sessionEpoch) return;
+          this.#say('err', String(e.message || e));
+        }
       });
     }
-    const subject = this.selected ? `this <${describeElement(this.selected).tag}>${describeElement(this.selected).text ? ` "${describeElement(this.selected).text.slice(0, 40)}"` : ''}` : 'this screen';
-    const q = { explain: `Explain ${subject}.`, what: `What does ${subject} do?`, how: `How does ${subject} work, step by step?`, why: `Why is ${subject} built this way?`, design: `What are the design and engineering decisions behind ${subject}?`, improve: `How could ${subject} be made better?`, flow: `Trace the full flow of ${subject}, end to end.`, bugs: `Find bugs in ${subject} and the code it runs.` }[lens];
-    return this.send(q, { lens });
+    // Question lenses: write an editable question; clicking the active lens again removes it.
+    if (LENS_QUESTION[lens]) return this.#setComposeLens(this.composeLens === lens ? null : lens);
+    return undefined;
   }
 
   // ---------- runtime screen intelligence (developer mode) ----------
@@ -482,22 +803,35 @@ class ExplainWidget extends HTMLElement {
   }
   /** One real click, observed: the requests the app makes in the next 3 seconds, matched to routes. */
   async #recordClick() {
+    const myEpoch = this.#sessionEpoch;
+    await this.#ensureConfig();
+    if (myEpoch !== this.#sessionEpoch) return;
     const why = this.#runtimeReady();
     if (why) return this.#say('bot', why);
+    this.#stopPick();
     const server = new URL(this.server, location.href).href;
     this.recorder ||= createRecorder({ win: window, exclude: (url) => { try { return new URL(url, location.href).href.startsWith(server); } catch { return false; } } });
     this.#say('bot', 'Recording: click the element in the app as a user would. It will really run. I watch only the requests it makes in the next 3 seconds (method, path, status; never data). Esc cancels.');
+    this.#syncState();
     const result = await this.recorder.record({ ignore: this, windowMs: 3000 });
+    this.#syncState();
+    if (myEpoch !== this.#sessionEpoch) return;
     if (!result) return this.#say('bot', 'Recording cancelled.');
     this.selected = result.target;
+    this.selectedSnapshot = describeElement(result.target);
     this.#showTarget();
+    this.#syncState();
     try {
-      const data = await this.#post('observe', { element: describeElement(result.target), page: this.#page(), requests: result.requests });
+      const data = await this.#post('observe', { element: this.#currentElement(), page: this.#page(), requests: result.requests });
+      if (myEpoch !== this.#sessionEpoch) return;
       this.#say('bot', data.text);
     } catch (e) { this.#say('err', String(e.message || e)); }
   }
   /** Every interactive element on this screen, checked against the code index. No AI involved. */
   async #mapScreen() {
+    const myEpoch = this.#sessionEpoch;
+    await this.#ensureConfig();
+    if (myEpoch !== this.#sessionEpoch) return;
     const why = this.#runtimeReady();
     if (why) return this.#say('bot', why);
     this.#say('user', 'Map this screen.');
@@ -505,6 +839,7 @@ class ExplainWidget extends HTMLElement {
     try {
       const elements = collectScreen(document, { exclude: this, describe: describeElement });
       const data = await this.#post('screen', { elements, page: this.#page() });
+      if (myEpoch !== this.#sessionEpoch) return;
       this.#say('bot', data.text);
     } catch (e) { this.#say('err', String(e.message || e)); } finally { this.#thinking(false); }
   }
@@ -515,11 +850,13 @@ class ExplainWidget extends HTMLElement {
     this.$('panel').classList.toggle('quiz-on', !!quiz);
     this.$('input').placeholder = quiz ? 'Your answer (or hint / skip / quit)' : 'Ask, or say "go to pricing"';
     this.$('quiz').title = quiz ? 'Stop the quiz' : 'Quiz me: explain it back';
+    this.#syncState();
   }
   async #startQuiz() {
-    if (!this.#canAsk()) return this.#say('bot', 'Add an API key in ⚙ settings to start a quiz.');
-    const about = this.mode === 'dev' ? (this.selected ? 'the code behind the selected element' : 'the code behind this screen') : 'this page';
-    const focus = this.selected ? describeElement(this.selected).text || describeElement(this.selected).id : undefined;
+    if (!this.#canAsk()) return this.#say('bot', this.#cannotAskMessage('start a quiz'));
+    const el = this.#currentElement();
+    const about = this.mode === 'dev' ? (el ? 'the code behind the selected element' : 'the code behind this screen') : 'this page';
+    const focus = el ? el.text || el.id || el.ariaLabel : undefined;
     this.#setQuiz({ index: 1, total: QUIZ_LENGTH, focus, msgs: [{ role: 'user', content: quizStart(QUIZ_LENGTH) }] });
     this.#say('bot', `Quiz time: ${QUIZ_LENGTH} questions about ${about}. Answer in your own words. Say "hint", "skip" or "quit" any time.`);
     await this.#quizStep(false, null);
@@ -537,27 +874,39 @@ class ExplainWidget extends HTMLElement {
   }
   /** @param before state to restore if the request fails (null = the quiz was just starting) */
   async #quizStep(last, before) {
+    const myEpoch = this.#sessionEpoch;
     const quiz = this.quiz;
     try {
       const { text: reply } = await this.#ask({ messages: quiz.msgs, lens: 'quiz', extraSystem: '\n\n' + QUIZ_RULES, focus: quiz.focus });
+      if (myEpoch !== this.#sessionEpoch || this.quiz !== quiz) return;
       quiz.msgs.push({ role: 'assistant', content: reply });
       if (last) this.#setQuiz(null);
       this.#say('bot', reply);
       if (last) this.#say('bot', 'Quiz finished. Say "quiz me" for another round.');
     } catch (e) {
-      if (before) {
+      if (before && this.quiz === quiz) {
         quiz.index = before.index; // the learner can simply send the same answer again
         quiz.msgs.length = before.len;
-      } else {
+      } else if (this.quiz === quiz) {
         this.#setQuiz(null);
       }
+      if (e?.name === 'AbortError' || e?.code === 'cancelled' || myEpoch !== this.#sessionEpoch) return;
       this.#say('err', String(e.message || e));
     }
   }
 
   // ---------- voice ----------
+  #stopListening() {
+    if (this.#activeRec) {
+      try { this.#activeRec.abort?.(); } catch { /* ignore */ }
+      this.#activeRec = null;
+    }
+    this.$('mic')?.classList.remove('on');
+  }
   #listen() {
+    if (this.#activeRec) { this.#stopListening(); return; }
     const rec = new SpeechRec();
+    this.#activeRec = rec;
     rec.lang = navigator.language || 'en-US';
     rec.interimResults = false;
     const mic = this.$('mic');
@@ -568,18 +917,49 @@ class ExplainWidget extends HTMLElement {
       this.send(said);
       this.$('input').value = '';
     };
-    rec.onerror = (e) => this.#say('err', `Microphone: ${e.error}`);
-    rec.onend = () => mic.classList.remove('on');
+    rec.onerror = (e) => {
+      if (e.error === 'aborted') return;
+      this.#say('err', `Microphone: ${e.error}`);
+    };
+    rec.onend = () => {
+      if (this.#activeRec === rec) this.#activeRec = null;
+      mic.classList.remove('on');
+    };
     rec.start();
   }
 
   // ---------- element picker ----------
+  #togglePick() {
+    if (this.picking) {
+      this.#stopPick();
+      this.#say('bot', 'Element selection cancelled.');
+      return;
+    }
+    this.#startPick();
+  }
+  #stopPick() {
+    if (this.#pickStop) {
+      this.#pickStop();
+      return;
+    }
+    const outline = this.$('pick-outline');
+    if (outline) outline.hidden = true;
+    this.picking = false;
+    this.$('pick')?.classList.remove('on');
+    this.$('pick')?.setAttribute('aria-pressed', 'false');
+    this.#syncState();
+  }
   #startPick() {
+    this.#stopPick();
+    this.recorder?.cancel();
     this.#say('bot', this.mode === 'dev'
-      ? 'Click any element on the page. Then choose a lens above, or I will explain the code behind it. Press Esc to cancel.'
+      ? 'Click any element on the page to select it, then choose a lens above. Press Esc to cancel.'
       : 'Click any element on the page and I will explain it. Press Esc to cancel.');
     const outline = this.$('pick-outline');
     this.picking = true;
+    this.$('pick')?.classList.add('on');
+    this.$('pick')?.setAttribute('aria-pressed', 'true');
+    this.#syncState();
     const clear = () => { outline.hidden = true; };
     const over = (e) => {
       if (e.target === this) return clear();
@@ -591,23 +971,41 @@ class ExplainWidget extends HTMLElement {
     const stop = () => {
       clear();
       this.picking = false;
+      this.#pickStop = null;
+      this.$('pick')?.classList.remove('on');
+      this.$('pick')?.setAttribute('aria-pressed', 'false');
       document.removeEventListener('mouseover', over, true);
       document.removeEventListener('click', click, true);
       document.removeEventListener('keydown', key, true);
+      this.#syncState();
     };
+    this.#pickStop = stop;
     const click = (e) => {
       if (e.target === this) return;
       e.preventDefault();
       e.stopPropagation();
       this.selected = e.target;
+      this.selectedSnapshot = describeElement(e.target);
       stop();
       this.#showTarget();
-      const d = describeElement(this.selected);
-      this.send(this.mode === 'dev'
-        ? `Explain the code behind this <${d.tag}>${d.text ? ` "${d.text.slice(0, 60)}"` : ''}: what it does, how it works end to end, why it is built this way, and how to improve it.`
-        : `Explain this <${this.selected.tagName.toLowerCase()}> element: what is it for and how does it work?`);
+      this.#syncState();
+      const d = this.#currentElement();
+      if (this.mode === 'dev') {
+        const label = d.text ? ` "${d.text.slice(0, 60)}"` : d.id ? ` #${d.id}` : '';
+        this.#say('bot', `Selected <${d.tag}>${label}. Choose a lens above (Explain, What, How, Why, Design, Improve, Trace flow) or ask a question.`);
+        this.$('lenses').querySelector('button')?.focus();
+        return;
+      }
+      this.send(`Explain this <${d.tag}> element: what is it for and how does it work?`);
     };
-    const key = (e) => e.key === 'Escape' && stop();
+    const key = (e) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopPropagation();
+      stop();
+      this.#say('bot', 'Element selection cancelled.');
+      this.$('input')?.focus();
+    };
     document.addEventListener('mouseover', over, true);
     document.addEventListener('click', click, true);
     document.addEventListener('keydown', key, true);

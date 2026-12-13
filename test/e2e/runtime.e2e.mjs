@@ -43,6 +43,7 @@ try {
 
   // 3. The recording is used as corroborating evidence in the next answer.
   await W(page, '#lenses button[data-lens="flow"]').click();
+  await W(page, '#send').click(); // question lenses only fill the message box; sending is explicit
   await page.waitForFunction(() => document.querySelector('explain-widget').shadowRoot.querySelector('.evidence-runtime'));
   assert.match(await W(page, '.evidence-runtime').last().innerText(), /Recorded clicks \(1\) called POST \/api\/cart\/:sku/);
   assert.match(systems.at(-1), /runtime-observed/, 'the model is told the link was corroborated at runtime');

@@ -53,5 +53,5 @@ test('--context-cmd passes the file as one clean argument on every OS (no litera
 test('CLI --stdin dry-run and missing-key error', () => {
   const out = execFileSync('node', [join(import.meta.dirname, '../../cli/explain.js'), '--stdin', '--dry-run'], { input: 'TypeError: x is undefined', encoding: 'utf8' });
   assert.match(out, /<terminal_output>\nTypeError: x is undefined/);
-  assert.throws(() => execFileSync('node', [join(import.meta.dirname, '../../cli/explain.js'), '--stdin'], { input: 'x', env: { PATH: process.env.PATH }, stdio: 'pipe' }), /ANTHROPIC_API_KEY/);
+  assert.throws(() => execFileSync('node', [join(import.meta.dirname, '../../cli/explain.js'), '--stdin'], { input: 'x', env: { PATH: process.env.PATH, EXPLAIN_NO_DOTENV: '1' }, stdio: 'pipe' }), /ANTHROPIC_API_KEY/);
 });

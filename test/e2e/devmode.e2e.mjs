@@ -52,10 +52,14 @@ try {
   assert.equal(await page.locator('#mode-dev').getAttribute('aria-pressed'), 'true');
   assert.equal(await page.locator('#lenses').isVisible(), true);
 
-  // 3. Pick the Subscribe button: the model gets the whole chain from button to database + the decision record.
+  // 3. Pick the Subscribe button: enters lens selection without auto-explaining; Explain lens sends the chain.
   const before = calls.length;
   await page.locator('#pick').click();
   await page.locator('#sub').click();
+  assert.equal(calls.length, before, 'picking in Dev mode waits for explicit lens selection');
+  assert.match(await page.locator('#target').innerText(), /Subscribe/);
+  await page.locator('#lenses button[data-lens="explain"]').click();
+  await page.locator('#send').click(); // question lenses only fill the message box; sending is explicit
   await answers(page, 2);
   assert.equal(calls.length, before + 1);
   const dev = calls.at(-1).system;
@@ -68,6 +72,7 @@ try {
 
   // 4. Lenses reuse the picked element.
   await page.locator('#lenses button[data-lens="why"]').click();
+  await page.locator('#send').click(); // question lenses only fill the message box; sending is explicit
   await answers(page, 3);
   assert.match(calls.at(-1).system, /Recorded reasons/);
   assert.match(calls.at(-1).system, /createSubscription/);
@@ -82,6 +87,7 @@ try {
   // 4b. Find bugs on the picked element.
   const beforeBugs = calls.length;
   await page.locator('#lenses button[data-lens="bugs"]').click();
+  await page.locator('#send').click(); // question lenses only fill the message box; sending is explicit
   await untilCalls(beforeBugs + 1);
   assert.match(calls.at(-1).system, /Hunt for REAL bugs/);
   assert.match(calls.at(-1).messages.at(-1).content, /Find bugs in this <button> "Subscribe"/);

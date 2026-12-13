@@ -37,6 +37,9 @@ try {
   assert.equal(await shadow(page, '#pick-outline').isVisible(), true);
   assert.equal(await page.locator('#sub').getAttribute('style'), null, 'host page element untouched');
   await page.locator('#sub').click();
+  assert.equal(calls.length, 0, 'picking in Dev mode waits for lens selection');
+  await shadow(page, '#lenses button[data-lens="explain"]').click();
+  await shadow(page, '#send').click(); // question lenses only fill the message box; sending is explicit
   await page.waitForFunction(() => document.querySelector('explain-widget').shadowRoot.querySelector('.msg.bot .evidence'));
   assert.equal(await shadow(page, '#pick-outline').isVisible(), false);
 

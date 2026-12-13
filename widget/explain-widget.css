@@ -195,13 +195,23 @@ header button { background: none; border: 0; color: var(--eib-color-on-accent); 
 #modes button[aria-pressed='true'] { background: var(--eib-color-on-accent); color: var(--eib-color-accent); }
 
 /* ---------- 6. Toolbars: lenses, selected element ---------- */
+.lens-group { display: flex; flex-wrap: wrap; align-items: center; gap: var(--eib-space-2); width: 100%; }
+.lens-group__title { font-size: var(--eib-font-size-xs); font-weight: var(--eib-font-weight-strong); color: var(--eib-color-fg-muted); min-width: 3.5em; }
+#lenses button[aria-pressed='true'] { background: var(--eib-color-accent); border-color: var(--eib-color-accent); color: var(--eib-color-on-accent); }
 #lenses { display: flex; flex-wrap: wrap; gap: var(--eib-space-2); padding: var(--eib-space-3) var(--eib-space-4); border-bottom: var(--eib-border-width) solid var(--eib-color-border-soft); background: var(--eib-color-surface); }
+#panel[data-state='LENS_SELECTION'] #lenses { border-bottom-color: var(--eib-color-accent); }
 .chip, #lenses button {
   font-size: var(--eib-font-size-xs); padding: var(--eib-space-1) var(--eib-space-4);
   border: var(--eib-border-width) solid var(--eib-color-chip-border); background: var(--eib-color-chip-bg); color: var(--eib-color-chip-fg);
   border-radius: var(--eib-radius-pill);
 }
-#target { font-size: var(--eib-font-size-xs); color: var(--eib-color-fg-muted); padding: var(--eib-space-2) var(--eib-space-5); border-bottom: var(--eib-border-width) solid var(--eib-color-border-soft); }
+#target { display: flex; align-items: center; justify-content: space-between; gap: var(--eib-space-3); font-size: var(--eib-font-size-xs); color: var(--eib-color-fg-muted); padding: var(--eib-space-2) var(--eib-space-5); border-bottom: var(--eib-border-width) solid var(--eib-color-border-soft); }
+#target-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#target-clear { border: var(--eib-border-width) solid var(--eib-color-border-strong); background: var(--eib-color-bg); border-radius: var(--eib-radius-pill); padding: 0 var(--eib-space-3); font-size: var(--eib-font-size-xs); line-height: 1.5; flex-shrink: 0; }
+#readiness { display: flex; align-items: center; gap: var(--eib-space-3); padding: var(--eib-space-2) var(--eib-space-5); font-size: var(--eib-font-size-xs); border-bottom: var(--eib-border-width) solid var(--eib-color-border-soft); background: var(--eib-color-surface); color: var(--eib-color-fg-muted); }
+#readiness[data-status='not_configured'], #readiness[data-status='unavailable'] { background: var(--eib-color-inferred-bg); color: var(--eib-color-inferred-fg); }
+#readiness[data-status='error'] { background: var(--eib-color-missing-bg); color: var(--eib-color-missing-fg); }
+#readiness[data-status='ready'] { background: var(--eib-color-verified-bg); color: var(--eib-color-verified-fg); }
 
 /* ---------- 7. Conversation ---------- */
 #log { flex: 1; overflow-y: auto; padding: var(--eib-space-6); display: flex; flex-direction: column; gap: var(--eib-space-4); }
@@ -240,10 +250,28 @@ header button { background: none; border: 0; color: var(--eib-color-on-accent); 
 #settings button { padding: var(--eib-space-3); border: var(--eib-border-width) solid var(--eib-color-border-strong); background: var(--eib-color-bg); border-radius: var(--eib-radius-md); }
 
 /* ---------- 10. Composer ---------- */
-footer { display: flex; gap: var(--eib-space-3); padding: var(--eib-space-4); border-top: var(--eib-border-width) solid var(--eib-color-border); }
-footer input { flex: 1; padding: var(--eib-space-4); font-size: var(--eib-font-size-md); min-width: 0; }
+footer { display: grid; gap: var(--eib-space-3); padding: var(--eib-space-4); border-top: var(--eib-border-width) solid var(--eib-color-border); }
+.composer-row { display: flex; gap: var(--eib-space-3); align-items: flex-end; }
+footer input, footer textarea { flex: 1; padding: var(--eib-space-4); font-size: var(--eib-font-size-md); min-width: 0; }
+/* Multi-line message: grows with its content up to 6 rows (the row count is the only value set from script). */
+footer textarea {
+  font: inherit; font-size: var(--eib-font-size-md); line-height: var(--eib-line-height); resize: none; overflow-y: auto;
+  height: calc(var(--eib-input-rows, 1) * 1em * var(--eib-line-height) + 2 * var(--eib-space-4) + 2px);
+  color: var(--eib-color-fg); background: var(--eib-color-bg); border: var(--eib-border-width) solid var(--eib-color-border-strong); border-radius: var(--eib-radius-sm);
+}
+.composer-row button { min-height: 36px; }
+/* The lens chosen for the next message, with its hint and a remove button. */
+.composer-lens {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--eib-space-2) var(--eib-space-4);
+  padding: var(--eib-space-2) var(--eib-space-4); border-radius: var(--eib-radius-md);
+  background: var(--eib-color-chip-bg); border: var(--eib-border-width) solid var(--eib-color-chip-border); color: var(--eib-color-chip-fg);
+  font-size: var(--eib-font-size-xs);
+}
+.composer-lens__hint { flex: 1; color: var(--eib-color-fg-muted); min-width: 12em; }
+.composer-lens button { border: 0; background: none; color: var(--eib-color-chip-fg); font-size: var(--eib-font-size-md); padding: 0 var(--eib-space-2); }
 footer button { border: var(--eib-border-width) solid var(--eib-color-border-strong); background: var(--eib-color-bg); border-radius: var(--eib-radius-md); padding: 0 var(--eib-space-5); font-size: var(--eib-font-size-lg); }
 footer button.on { background: var(--eib-color-recording); }
+#pick.on { background: var(--eib-color-chip-bg); border-color: var(--eib-color-accent); }
 .quiz-on #quiz { background: var(--eib-color-quiz); }
 
 /* ---------- 11. Element picker overlay (never touches the host page's own styles) ---------- */
