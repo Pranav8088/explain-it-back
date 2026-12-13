@@ -19,6 +19,7 @@ import { CodeStore, MemoryStore } from './store.js';
 import { confidence, validateAnswer } from './validate.js';
 import { createFlatVectorStore } from './vectors.js';
 import { observationsFor, observe, screenMap } from './runtime.js';
+import { classifyQuery } from '../harness/classify.js';
 
 export { analyzeQuestion, detectMeta, formatEvidence, validateAnswer, confidence };
 export const KNOWLEDGE_FILE = 'knowledge.db';
@@ -74,12 +75,16 @@ export class KnowledgeEngine {
    * @param {(o:{system:string, messages:object[], maxTokens:number}) => Promise<string>} o.askFn
    * @param {(context:string) => string} [o.systemFor]  builds the system prompt from the evidence text (lens rules etc.)
    * @param {object[]} [o.messages]  conversation; the last user message is the question unless `question` is given
+   * @param {ReturnType<import('../harness/index.js').createHarness>} [o.harness]  runtime evidence, controlled language and the validation gate
+   * @param {string} [o.traceId]  pin the recorded execution the developer selected
    */
-  async answer({ question, messages, element, pageUrl, lens = 'explain', askFn, systemFor, profile = contextProfile(), lastAnswerId, remember = true, fresh = false, model } = {}) {
+  async answer({ question, messages, element, pageUrl, lens = 'explain', askFn, systemFor, profile = contextProfile(), lastAnswerId, remember = true, fresh = false, model, harness, traceId } = {}) {
     question = question || [...(messages || [])].reverse().find((m) => m.role === 'user')?.content || '';
     const meta = detectMeta(question);
     if (meta) return { text: report(this, meta, { answerId: lastAnswerId }), sources: [], answerId: null, evidence: { kind: 'report', report: meta, deterministic: true } };
-    if (!fresh && this.memory && lens !== 'quiz') {
+    // A question about what happened needs a fresh look at the recordings: a remembered static answer cannot answer it.
+    const wantsRuntime = harness ? classifyQuery(question, { lens, element }).wantsRuntime : false;
+    if (!fresh && !wantsRuntime && this.memory && lens !== 'quiz') {
       const hit = this.memory.findReusable({ question, lens, element });
       if (hit) {
         const a = hit.answer;
@@ -95,12 +100,29 @@ export class KnowledgeEngine {
     // generic answer. No AI call, no cost, nothing invented.
     if (!pkg.found) return { text: this.#notFound(question, pkg), sources: [], answerId: null, evidence: { kind: 'not-found', deterministic: true, gaps: pkg.gaps.slice(0, 5) }, pkg };
     const { context, rules } = this.prompt(pkg, { style: profile.style });
-    const system = (systemFor ? systemFor(context) : context) + '\n\n' + rules;
-    const text = await askFn({ system, messages: messages?.length ? messages : [{ role: 'user', content: question }], maxTokens: profile.maxTokens });
+    const prepared = harness && lens !== 'quiz' ? harness.prepare({ question, items: pkg.items, element, lens, traceId }) : null;
+    const fullContext = prepared?.context ? `${context}\n${prepared.context}` : context;
+    const system = (systemFor ? systemFor(fullContext) : fullContext) + '\n\n' + rules + (prepared ? `\n\n${prepared.rules}` : '');
+    const convo = messages?.length ? messages : [{ role: 'user', content: question }];
+    let text = await askFn({ system, messages: convo, maxTokens: profile.maxTokens });
+    let gate = null;
+    if (prepared) {
+      // The final gate: citations, runtime claims and credentials are checked before anything is shown.
+      const f = await harness.finish({ text, runtime: prepared.runtime, askFn, system, messages: convo, maxTokens: profile.maxTokens, citations: (t) => validateAnswer(pkg, t, this.code).citations, evidenceText: `${fullContext}\n${question}` });
+      text = f.text;
+      gate = f.gate;
+    }
+    const runtimeUsed = !!prepared?.runtime.used;
     const validation = validateAnswer(pkg, text, this.code);
     const conf = confidence(pkg, validation);
+    if (gate && gate.status !== 'passed') {
+      conf.score = Math.min(conf.score, 0.6);
+      conf.level = conf.score >= 0.5 ? 'medium' : 'low';
+      conf.reasons.push(gate.status === 'failed' ? 'the answer could not be checked and was replaced' : `the validation gate ${gate.status === 'repaired' ? 'repaired' : 'removed'} unsupported statements`);
+    }
     let answerId = null;
-    if (remember && this.memory && pkg.found && lens !== 'quiz') {
+    // An answer that leaned on a recording is about one run: it is never stored as reusable knowledge.
+    if (remember && this.memory && pkg.found && lens !== 'quiz' && !runtimeUsed) {
       try { answerId = this.memory.record({ question, lens, element, pkg, text, validation, confidence: conf, model }); } catch { /* memory is best effort: never fail an answer over it */ }
     }
     return {
@@ -115,6 +137,8 @@ export class KnowledgeEngine {
         citations: { status: validation.status, valid: validation.valid, outside: validation.outside, invalid: validation.invalid, list: validation.citations.slice(0, 20).map((c) => ({ text: c.text, status: c.status, reason: c.reason || null })) },
         generation: pkg.generation,
         tokens: pkg.tokens,
+        gate,
+        recording: prepared ? (runtimeUsed ? { used: true, trace: prepared.runtime.trace, refs: prepared.runtime.refs.slice(0, 40), states: prepared.runtime.states.slice(0, 30).map((s) => ({ name: s.name, file: s.file, line: s.line, state: s.state, ref: s.ref || null })) } : { used: false, reason: prepared.runtime.reason }) : undefined,
       },
       pkg,
       system,

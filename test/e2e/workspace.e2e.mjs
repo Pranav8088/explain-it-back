@@ -197,6 +197,19 @@ try {
   await page.locator('#trace-coverage summary').waitFor();
   assert.match(await page.locator('#trace-coverage summary').innerText(), /Coverage: \d+ functions instrumented/);
 
+  // 10b. A question about what happened is answered from the recording, with the gate's verdict, and the trace opens from the answer.
+  await page.locator('#tab-explain').click();
+  await page.locator('#input').fill('What happened when I clicked subscribe?');
+  await page.locator('#input').press('Enter');
+  await page.waitForFunction(() => document.querySelector('explain-widget').shadowRoot.querySelector('.evidence-recording .badge--observed'), null, { timeout: 15000 });
+  assert.match(await page.locator('.evidence-recording').last().innerText(), /based on a recording/);
+  assert.match(await page.locator('.evidence-gate').last().innerText(), /checked: no problems found/);
+  assert.match(await page.locator('.evidence-gate').last().innerText(), /language rules: \d+%/);
+  await page.locator('.evidence-recording .linkish').last().click();
+  assert.equal(await page.locator('#view-traces').isVisible(), true, 'Open the trace switches to the Traces view');
+  await page.waitForFunction(() => document.querySelector('explain-widget').shadowRoot.querySelectorAll('#trace-tree .sp').length > 3);
+  assert.equal(await page.locator('#trace-list .tr[aria-selected=true]').count(), 1, 'and selects the trace the answer used');
+
   // 11. Status shows what is really running.
   await page.locator('#tab-status').click();
   await page.waitForFunction(() => document.querySelector('explain-widget').shadowRoot.querySelectorAll('.st-row').length >= 6);

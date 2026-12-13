@@ -141,7 +141,7 @@ test('checkCitations: shown code is valid, real code not shown is outside the ev
   assert.deepEqual([c.status, c.total, c.valid, c.outside, c.invalid], ['partial', 5, 2, 1, 2]);
 });
 
-test('server (index path): the response carries checked citations; unverified ones are marked, not dropped', async () => {
+test('server (index path): invented citations are caught by the gate and never reach the developer; real-but-unused ones are marked', async () => {
   const index = buildIndex(repo(CITE_REPO), { git: false });
   const handler = createExplainHandler({ index, dev: 'open', perMinute: 0, knowledge: false, askFn: async () => ANSWER });
   const server = http.createServer(async (req, res) => { await handler(req, res); });
@@ -150,13 +150,18 @@ test('server (index path): the response carries checked citations; unverified on
     const r = await fetch(`http://127.0.0.1:${server.address().port}/explain/ask`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ mode: 'dev', messages: [{ role: 'user', content: 'how does subscribeRoute work' }] }) });
     const data = await r.json();
     assert.equal(r.status, 200);
-    assert.equal(data.evidence.citations.status, 'partial');
-    assert.equal(data.citations.find((x) => x.ref === 'server/ghost.js:4').status, 'invalid');
+    // The model repeated its invented locations when asked to repair, so the gate removed them from the text.
+    assert.equal(data.evidence.gate.status, 'sanitized');
+    assert.deepEqual(data.evidence.gate.violations.filter((v) => v.type === 'invalid_citation').map((v) => v.text).sort(), ['server/billing.js:99', 'server/ghost.js:4']);
+    assert.doesNotMatch(data.text, /ghost\.js|billing\.js:99/, 'the invented locations are not in the answer');
+    assert.match(data.text, /\(location not verified\)/);
+    assert.deepEqual([data.evidence.citations.valid, data.evidence.citations.outside, data.evidence.citations.invalid], [2, 1, 0]);
+    assert.equal(data.citations.some((x) => x.ref === 'server/ghost.js:4'), false);
     assert.ok(!data.sources.some((s) => s.file === 'server/ghost.js'), 'an invented file never appears among the sources');
   } finally { server.close(); }
 });
 
-test('explain ask (index path) prints which citations do not check out', async () => {
+test('explain ask (index path) runs the same gate and prints which citations are real but unused', async () => {
   const d = repo(CITE_REPO);
   const ixPath = join(d, 'ix.json');
   writeFileSync(ixPath, JSON.stringify(buildIndex(d, { git: false })));
@@ -167,8 +172,8 @@ test('explain ask (index path) prints which citations do not check out', async (
   process.env.OPENAI_BASE_URL = `http://127.0.0.1:${fake.address().port}/v1`;
   try {
     const out = await cmdAsk({ question: 'how does subscribeRoute work', indexPath: ixPath, knowledge: false });
-    assert.match(out, /Citations in the answer: 2 of 5 point at the code shown\./);
-    assert.match(out, /! server\/ghost\.js:4 {2}does not exist in the repo/);
+    assert.match(out, /Citations in the answer: 2 of 3 point at the code shown\./);
+    assert.doesNotMatch(out, /ghost\.js/, 'the invented location was removed by the gate');
     assert.match(out, /! server\/unrelated\.js:11 {2}real code, but not what the answer was based on/);
   } finally {
     process.env = saved;

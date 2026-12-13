@@ -18,7 +18,7 @@ Branch: `release/0.4.0-validation`. No pushes, no publishing. Owner decisions ar
 | 5 Runtime recorder | Node side COMPLETE; browser side COMPLETE for click, fetch, XHR, errors and instrumented app JS (verified in real Chromium) |
 | 6 Browser to backend correlation | COMPLETE for same-origin Node apps: browser click -> fetch -> server route -> service -> repository in ONE trace, verified in real Chromium |
 | 7 Trace storage | COMPLETE for traces: durable SQLite (.explain/traces.db), retention, migrations, recovery, atomic batches, stale-evidence flag. NOT done: vector retrieval over runtime evidence; span<->knowledge-graph entity linking at read time (spans carry file:line; the source route returns the containing indexed symbol, the graph itself is not queried) |
-| 8 Unified harness | not started |
+| 8 Unified harness | COMPLETE for the specified gate; see Phase 8 below for what is and is not covered |
 | 9 Debugger UI | not started |
 | 10 Skills evaluation | not started |
 | 11 Security | not started (new routes get tests as they land) |
@@ -97,8 +97,24 @@ Also fixed: openDatabase leaked a handle when a file was not a database (broke m
 Results: `npm test` 234 pass / 0 fail / 1 skipped (trace-store 18 new). workspace e2e 13/13.
 Not done: no vector/semantic index over traces (vector retrieval stays on the code and docs, as the design says: vectors never prove execution).
 
+## Phase 8: unified harness (verified)
+`src/harness/`: classify (deterministic query understanding), runtime-evidence (picks the relevant recording or the one pinned in the workspace; cites steps as [R#];
+four-state comparison of the static path with what ran; bounded to 40 citable steps keeping failures, requests and the slowest; stale and gap notes), language (the rule set,
+and a linter for L1 length, L2 passive, L3 vague words, L6 contractions, L7 term mixing), gate (violations: invalid_citation, unknown_runtime_ref, unsupported_runtime_claim,
+runtime_number_mismatch, contradicts_recording, unsupported_absence, secret; warnings: outside_evidence, unverified_identifier; ONE repair attempt, then removal, then an
+evidence-only summary; notes are code-written and any the model writes are stripped), index (createHarness). One pipeline: KnowledgeEngine.answer gets harness + traceId hooks,
+the server's JSON-index path and the CLI index path use the same harness. Answers that used a recording are never stored as reusable knowledge; questions about what happened
+skip remembered answers. Confidence is capped at "medium" when the gate had to repair or remove. UI: the evidence panel shows the gate verdict, language percentage and a button
+that opens the trace the answer was based on. Old tests that encoded "invented citations stay visible" were updated deliberately: the gate now removes them.
+Verified with real components: real instrumented app + real recorder + real knowledge engine + real server, only the model scripted (so it can lie).
+Results: `npm test` 261 pass / 0 fail / 1 skipped (harness 20, harness-e2e 6 new... counts include the absence-claims test); all 8 e2e suites pass.
+Honest limits: runtime-claim detection is heuristic (English, past-tense verbs); it can remove a true static sentence phrased in the past tense; it cannot judge whether an
+explanation is correct, only whether its factual claims are supported; the language linter is English-only and light (passive detection is pattern-based); "ASD-STE100" is
+not claimed, the rules are inspired by it; the repair costs one extra model call when it triggers; unverified identifiers are warnings, not removals (library APIs are a
+known false-positive source). Not done: a model-based second reviewer, per-provider tuning, contradiction detection between two different answers.
+
 ## Blockers
 - None for Rust on this machine. The engine has only been built and run on Windows x64.
 
 ## Next exact action
-Commit. Then Phase 8 (unified harness: runtime evidence into answers, citation gate, controlled language), Phase 4 (Rust indexing), 9 remaining views, 10-14 (Rust indexing, JS/TS first, parity tests against the JS indexer), or Phase 2b workspace UI. Order: 4 first, because 2b's panels need real data.
+Commit. Then Phase 4 (a Rust slice with measured parity), 9 remaining views, 10 skills evaluation (documented), 11 security review (documented + tests), 12 benchmarks, 13 packaging, 14 final acceptance. (Phase 8 (unified harness: runtime evidence into answers, citation gate, controlled language), Phase 4 (Rust indexing), 9 remaining views, 10-14 (Rust indexing, JS/TS first, parity tests against the JS indexer), or Phase 2b workspace UI. Order: 4 first, because 2b's panels need real data.

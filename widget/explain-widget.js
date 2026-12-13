@@ -883,6 +883,26 @@ class ExplainWidget extends HTMLElement {
     if (ev.confidence?.level) head.append(badge(ev.confidence.level, `confidence: ${ev.confidence.level}`));
     if (ev.citations) head.append(badge(ev.citations.status, `citations: ${ev.citations.valid}/${ev.citations.total}`));
     if (head.childNodes.length) box.append(head);
+    // The final validation gate: what was checked, and what was removed. Written by code, not by the model.
+    if (ev.gate) {
+      const g = ev.gate;
+      const row = el('div', 'evidence-row evidence-gate');
+      const label = g.status === 'passed' ? 'checked: no problems found' : g.status === 'repaired' ? 'checked: rewritten once, then passed' : g.status === 'sanitized' ? `checked: ${(g.removed || 0) + (g.replaced || 0)} unsupported item${(g.removed || 0) + (g.replaced || 0) === 1 ? '' : 's'} removed` : 'could not be checked: model text not shown';
+      row.append(badge(g.status === 'passed' ? 'valid' : g.status === 'failed' ? 'invalid' : 'partial', label));
+      if (g.language) row.append(el('span', 'muted', `language rules: ${g.language.percent}% of ${g.language.sentences} sentences`));
+      box.append(row);
+    }
+    if (ev.recording) {
+      const row = el('div', 'evidence-row evidence-recording');
+      if (ev.recording.used) {
+        row.append(badge('observed', 'based on a recording'), el('span', 'muted', `${ev.recording.trace.name} · ${ev.recording.trace.spans} steps`));
+        const open = el('button', 'linkish', 'Open the trace');
+        open.type = 'button';
+        open.onclick = () => { this.#showView('traces'); this.workspace?.openTrace(ev.recording.trace.traceId); };
+        row.append(open);
+      } else row.append(badge('unknown', 'no recording used'), el('span', 'muted', ev.recording.reason || ''));
+      box.append(row);
+    }
     if (ev.coverage?.stages?.length) {
       // The trace: each stage of the flow on a rail, with how it is known.
       const trace = el('ol', 'trace');
@@ -1399,6 +1419,8 @@ export { ExplainWidget };
 /** What is kept of an answer's evidence in the chat history (sessionStorage): small, display-only. */
 function compactEvidence(ev) {
   return {
+    gate: ev.gate ? { status: ev.gate.status, removed: ev.gate.removed || 0, replaced: ev.gate.replaced || 0, language: ev.gate.language ? { percent: ev.gate.language.percent, sentences: ev.gate.language.sentences } : null } : null,
+    recording: ev.recording ? (ev.recording.used ? { used: true, trace: { traceId: ev.recording.trace.traceId, name: ev.recording.trace.name, spans: ev.recording.trace.spans } } : { used: false, reason: ev.recording.reason || '' }) : null,
     status: ev.status || null,
     reused: !!ev.reused,
     confidence: ev.confidence ? { level: ev.confidence.level } : null,

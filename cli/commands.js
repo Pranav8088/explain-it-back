@@ -21,6 +21,8 @@ import { formatSignals, scanSignals } from '../src/signals.js';
 import { KnowledgeEngine, contextProfile, hasKnowledge, openKnowledge } from '../src/knowledge/index.js';
 import { engineStatus, getEngineClient, stopEngine } from '../src/engine/index.js';
 import { LEVELS } from '../src/trace/redact.js';
+import { openTraceStore } from '../src/trace/open.js';
+import { createHarness } from '../src/harness/index.js';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawn } from 'node:child_process';
 
@@ -112,8 +114,11 @@ export async function cmdAsk({ question, indexPath, lens = 'explain', dryRun, mo
         return redact(`SYSTEM:\n${systemFor(context)}\n\n${rules}\n\nUSER:\n${question}`);
       }
       const askFn = ({ system, messages, maxTokens }) => ask(redactPrompt({ ...llm, model: model || llm.model, system, messages, maxTokens }));
-      const r = await engine.answer({ question, lens, askFn, systemFor, profile, fresh, model: model || llm.model });
-      return formatAnswer(r);
+      const traces = openTraceStore({ path: join(kdir, 'traces.db'), hashes: () => { try { return JSON.parse(readFileSync(resolve(indexPath || DEFAULT_INDEX), 'utf8')).hashes; } catch { return undefined; } } });
+      try {
+        const r = await engine.answer({ question, lens, askFn, systemFor, profile, fresh, model: model || llm.model, harness: createHarness({ traces }) });
+        return formatAnswer(r);
+      } finally { traces.close(); }
     } finally { engine.close(); }
   }
   const index = loadIndex(indexPath);
@@ -121,8 +126,15 @@ export async function cmdAsk({ question, indexPath, lens = 'explain', dryRun, mo
   const system = devSystemPrompt({ context: r.context, lens });
   if (dryRun) return redact(`SYSTEM:\n${system}\n\nUSER:\n${question}`); // exactly what ask() would send
   const llm = llmOrThrow();
-  const text = await ask({ ...llm, model: model || llm.model, system, messages: [{ role: 'user', content: question }], maxTokens: 1800 });
-  return text + formatChecked(r.sources, checkCitations(index, r.shown, text));
+  // The same harness as every other path: controlled language, and the gate that removes what the evidence does not support.
+  const harness = createHarness({ traces: null });
+  const prepared = harness.prepare({ question, items: [], lens });
+  const fullSystem = `${system}\n\n${prepared.rules}`;
+  const callModel = ({ system: s, messages, maxTokens }) => ask({ ...llm, model: model || llm.model, system: s, messages, maxTokens });
+  const msgs = [{ role: 'user', content: question }];
+  const first = await callModel({ system: fullSystem, messages: msgs, maxTokens: 1800 });
+  const f = await harness.finish({ text: first, runtime: prepared.runtime, askFn: callModel, system: fullSystem, messages: msgs, maxTokens: 1800, citations: (t) => checkCitations(index, r.shown, t).list, evidenceText: `${r.context}\n${question}` });
+  return f.text + formatChecked(r.sources, checkCitations(index, r.shown, f.text));
 }
 
 /** What the answer was built from, then what it cites, checked: never print an unchecked location as a source. */

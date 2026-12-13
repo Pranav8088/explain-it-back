@@ -50,16 +50,16 @@ try {
   const ev = shadow(page, '.msg.bot .evidence').last();
   const evText = await ev.innerText();
   assert.match(evText, /unverified/);
-  assert.match(evText, /citations: 1\/2/);
+  // The model cited a file that does not exist: the gate replaced it before the developer saw it.
+  assert.match(evText, /citations: 1\/1/);
+  assert.match(evText, /checked: 1 unsupported item removed/);
   assert.match(evText, /Backend route: verified/);
-  assert.match(evText, /1 citation not verified/);
+  assert.doesNotMatch(evText, /citation not verified/, 'nothing invented is left to be marked unverified');
+  assert.match(await shadow(page, '.msg.bot').last().innerText(), /\(location not verified\)/);
+  assert.doesNotMatch(await shadow(page, '.msg.bot').last().innerText(), /ghost\.js/, 'the invented file name is not in the answer');
   const sources = await shadow(page, '.msg.bot .sources').last().innerText();
   assert.doesNotMatch(sources, /ghost\.js/, 'an invented location is never listed as a source');
   assert.match(sources, /createSubscription/);
-
-  // 👍 on an answer with an invented citation: refused, with the reason.
-  await ev.locator('button[data-verdict="confirm"]').click();
-  await page.waitForFunction(() => /Not marked verified/.test(document.querySelector('explain-widget').shadowRoot.querySelector('#log').innerText));
 
   // "What's missing?" is answered without a model call.
   const before = calls.length;

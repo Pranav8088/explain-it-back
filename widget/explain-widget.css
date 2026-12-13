@@ -505,6 +505,8 @@ footer button.on, #mic.on { color: var(--eib-color-missing-fg); background: var(
 .sd-io { font-family: var(--eib-font-mono); font-size: var(--eib-font-size-code); display: flex; flex-direction: column; gap: var(--eib-space-1); word-break: break-word; }
 .badge { font-size: 10.5px; font-weight: 600; letter-spacing: 0.04em; padding: 1px var(--eib-space-3); border-radius: var(--eib-radius-xs); white-space: nowrap; border: var(--eib-border-width) solid currentColor; }
 .badge--observed { color: var(--eib-color-accent); }
+.evidence-gate, .evidence-recording { align-items: center; flex-wrap: wrap; gap: var(--eib-space-3); }
+.evidence .muted { margin: 0; font-size: var(--eib-font-size-xs); }
 .badge--verified { color: var(--eib-color-verified-fg); }
 .badge--inferred { color: var(--eib-color-inferred-fg); }
 .badge--unknown { color: var(--eib-color-neutral-fg); }

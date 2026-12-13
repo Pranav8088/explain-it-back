@@ -17,6 +17,8 @@ import { checkCitations } from '../src/citations.js';
 import { KnowledgeEngine, contextProfile, hasKnowledge, openKnowledge } from '../src/knowledge/index.js';
 import { engineStatus } from '../src/engine/index.js';
 import { defaultTracePath, openTraceStore } from '../src/trace/open.js';
+import { createHarness } from '../src/harness/index.js';
+import { isTraceId } from '../src/trace/ids.js';
 import { MAX_FILE_BYTES, SECRET_FILES, contentHash, skipPath } from '../src/indexer/build.js';
 import { configProblemKind, llmFromEnv, llmProblem, providerReadiness, recoveryHintFor } from '../src/provider.js';
 
@@ -309,6 +311,7 @@ export function createExplainHandler(o = {}) {
     warn: (m, e) => logError(m, e),
   });
   const ingestLimiter = createLimiter(maxClients, INGEST_PER_MINUTE);
+  const harness = createHarness({ traces });
   const repoRoot = o.root || (o.indexPath ? dirname(dirname(resolvePath(o.indexPath))) : null);
 
   const corsHeaders = o.cors ? { 'access-control-allow-origin': o.cors, 'access-control-allow-headers': 'content-type, x-explain-dev-token', 'access-control-allow-methods': 'GET, POST, OPTIONS', vary: 'origin' } : {};
@@ -505,9 +508,11 @@ export function createExplainHandler(o = {}) {
       const question = str(body.focus, 1000) || messages.filter((m) => m.role === 'user').at(-1).content;
 
       const kg = ENGINE_LENSES.has(lens) ? getEngine() : null;
+      // The recorded execution the developer has open in the workspace, if any (validated: it is only ever used as a key).
+      const pinned = isTraceId(body.traceId) ? body.traceId : undefined;
       if (kg) {
         const r = await kg.answer({
-          question, messages, element, pageUrl: page?.url, lens, askFn: callModel, profile, model: llm?.model,
+          question, messages, element, pageUrl: page?.url, lens, askFn: callModel, profile, model: llm?.model, harness, traceId: pinned,
           lastAnswerId: Number.isInteger(Number(body.lastAnswerId)) ? Number(body.lastAnswerId) : undefined,
           systemFor: (context) => devSystemPrompt({ context, page, lens }),
         });
@@ -520,11 +525,20 @@ export function createExplainHandler(o = {}) {
       if (!ix) throw httpError(503, 'No code index. Run: explain index');
       const r = retrieveForDev(ix, { question, element, pageUrl: page?.url, signals: lens === 'bugs' });
       const { sources, shown } = r;
-      const text = await callModel({ system: devSystemPrompt({ context: r.context, page, lens }), messages, maxTokens: 1800 });
+      // The same harness as the knowledge-engine path: runtime evidence, controlled language, and the final gate.
+      const prepared = lens === 'quiz' ? null : harness.prepare({ question, items: [], element, lens, traceId: pinned });
+      const system = devSystemPrompt({ context: prepared?.context ? `${r.context}\n${prepared.context}` : r.context, page, lens }) + (prepared ? `\n\n${prepared.rules}` : '');
+      let text = await callModel({ system, messages, maxTokens: 1800 });
+      let gate = null;
+      if (prepared) {
+        const f = await harness.finish({ text, runtime: prepared.runtime, askFn: callModel, system, messages, maxTokens: 1800, citations: (t) => checkCitations(ix, shown, t).list, evidenceText: `${r.context}\n${question}` });
+        text = f.text;
+        gate = f.gate;
+      }
       // Developer answers cite code: every path:line is checked against the index, never taken on trust.
       const checked = checkCitations(ix, shown, text);
       const citations = checked.list.map((c) => ({ ref: c.text, file: c.file, line: c.line, status: c.status, reason: c.reason }));
-      send(res, 200, { text, sources, lens, citations, evidence: { citations: checked } }, corsHeaders);
+      send(res, 200, { text, sources, lens, citations, evidence: { citations: checked, gate, recording: prepared ? (prepared.runtime.used ? { used: true, trace: prepared.runtime.trace } : { used: false, reason: prepared.runtime.reason }) : undefined } }, corsHeaders);
       return true;
     } catch (e) {
       // Expected failures carry a status and a message meant for the user. Anything else is a bug in this server:

@@ -161,6 +161,17 @@ How it works, and what it does not do:
 - **Supported:** Node.js (and its `http`, `https`, `fetch`), JavaScript. **Not yet:** TypeScript source, JSX, other languages, database drivers (database work shows as the data-access functions), `unhandledRejection`. In the browser, only synchronous nesting has a real call-stack parent; work after an `await` is attached to the click by timing and marked.
 - Recorded traces are kept in memory (bounded, newest kept). Serving your own frontend JavaScript instrumented is not automatic yet: today only the demo does it (`npm run demo:traced`); the browser recorder still records the click, its requests and errors for any app.
 
+## How answers are checked
+
+Every answer goes through one pipeline, whichever AI provider you use:
+
+1. **Evidence first.** The question is classified; the code index and knowledge graph supply the static evidence; if it is about what happened, the recorded executions supply runtime evidence as numbered steps (`[R1]`, `[R2]`…). For every function the code path involves, the model is told one of four things: *observed* (it ran), *instrumented but not executed* (the recording proves it did not run), *not instrumented* (cannot tell) or *unknown*.
+2. **Plain language.** The model is given a short rule set in the spirit of ASD-STE100 (short sentences, active voice, no vague words, code names copied exactly). This is *inspired by* that standard, not certified against it. Eight of its ten rules are checked in code and the result is shown (`language rules: 92% of 14 sentences`).
+3. **A gate before anything is shown.** Invented `file:line` citations, `[R#]` steps that do not exist, "it returned / failed / took 40 ms" without a cited step, times that disagree with the recording, claims that something *did not run* when the recording shows it did (or cannot show it), and credential-like text are all caught. The model gets **one** chance to repair its answer. If it repeats the problem, the statement is removed, not softened. If nothing usable is left, you see the recorded steps instead of model prose.
+4. **Notes written by code.** The "Evidence notes" under an answer (what was observed, what was not instrumented, what is stale, what was removed) are generated from the evidence. A model cannot write its own.
+
+An answer that leaned on a recording is never stored as reusable knowledge: it describes one run. What this does not do: it cannot prove an explanation is *right*, only that its factual claims are backed by the evidence it was given.
+
 ## The workspace
 
 The widget is a panel docked to the right edge, full height. Drag its left edge (or use the arrow keys on it) to resize; the push button moves the page aside instead of covering it. Views: **Explain** (ask questions, lenses, saved prompts), **Traces** (recorded executions: filter, call tree with a waterfall, step detail, source), **Status** (the AI provider, the index, the Rust engine, recording and instrumentation, as they really are).
