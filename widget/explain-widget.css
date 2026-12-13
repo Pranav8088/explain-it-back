@@ -166,6 +166,17 @@ input, select { cursor: auto; font: inherit; color: var(--eib-color-fg); backgro
 :focus-visible { outline: var(--eib-focus-ring); outline-offset: 2px; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
+/* Icons: line icons drawn in the current text colour, sized to the text. */
+.icon { width: 1.15em; height: 1.15em; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; vertical-align: -0.2em; }
+.icon .icon-fill, .icon-fill { fill: currentColor; stroke: none; }
+.icon-button { display: inline-flex; align-items: center; justify-content: center; min-width: 36px; }
+.icon-button .icon { width: 18px; height: 18px; }
+.icon-button--primary { background: var(--eib-color-accent) !important; border-color: var(--eib-color-accent) !important; color: var(--eib-color-on-accent); }
+header button { display: inline-flex; align-items: center; }
+header button .icon { width: 18px; height: 18px; }
+#lenses button, .evidence-actions button, .evidence-runtime { display: inline-flex; align-items: center; gap: var(--eib-space-2); }
+.evidence-runtime .icon { color: var(--eib-color-accent); }
+
 /* ---------- 4. Launcher ---------- */
 #fab {
   position: fixed; right: var(--eib-offset); bottom: var(--eib-offset);

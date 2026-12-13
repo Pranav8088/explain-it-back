@@ -275,7 +275,7 @@ export function createExplainHandler(o = {}) {
     ? 'Developer mode is turned off on this server.'
     : dev === 'open'
       ? 'Developer mode on this server only answers requests from this computer, addressed to localhost (no proxies, no other sites).'
-      : 'Developer mode needs a valid developer token (⚙ settings).');
+      : 'Developer mode needs a valid developer token (enter it in the widget Settings).');
   // Every model call goes through here, so a custom askFn (gateway, test double) also only ever sees redacted text.
   // One caller per request: if the browser goes away, its model call is cancelled instead of running (and billing)
   // to the end for nobody.

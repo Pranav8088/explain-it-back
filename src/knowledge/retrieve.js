@@ -60,12 +60,21 @@ export function analyzeQuestion(text, lens) {
  */
 export function retrieveEvidence(ctx, { question = '', element, pageUrl, lens, budgetTokens = 8000, priorAnswers = [], includeTests, observations = [] } = {}) {
   const { code } = ctx;
+  // The question's own words win over a stale selection: "how does the subscribe button work?" while Add to cart
+  // is still selected is a question about Subscribe. Also finds a named element when nothing is selected.
+  const elementNotes = [];
+  const named = namedElement(code, question, element);
+  if (named) {
+    if (element) elementNotes.push(`The question names "${named.text}", not the selected element "${elementLabel(element)}", so this answer is about "${named.text}".`);
+    element = named;
+    observations = [];
+  }
   const a = analyzeQuestion([question, element?.text].filter(Boolean).join(' '), lens);
   if (element) a.flowish = a.flowish || ['explain', 'flow', 'what'].includes(a.intent);
   const aboutTests = includeTests ?? a.terms.some((t) => /^(test|tests|spec|specs|testing|fixture|mock)$/.test(t));
   const channels = {};
   const put = (channel, id, rank, why) => { if (!id) return; (channels[channel] ||= new Map()); if (!channels[channel].has(id)) channels[channel].set(id, { rank, why }); };
-  const notes = [];
+  const notes = [...elementNotes];
 
   // ---------- element ----------
   let located = null;
@@ -283,6 +292,32 @@ export function retrieveEvidence(ctx, { question = '', element, pageUrl, lens, b
 
   // ---------- budget ----------
   return pack(code, { a, question, lens, order, edges: [...edges.values()], coverage, docs, gaps, budgetTokens, priorAnswers, seeds, located, element });
+}
+
+const elementLabel = (el) => String(el?.text || el?.ariaLabel || el?.id || el?.testId || '').trim();
+const GENERIC_UI = new Set(['button', 'link', 'page', 'screen', 'form', 'this', 'that', 'it', 'here', 'click', 'submit', 'ok', 'yes', 'no', 'menu', 'home']);
+
+/**
+ * A screen element the question names by its visible label, id or test id ("subscribe button", "Add to cart"),
+ * when that is not the selected element. Longest phrase wins. Null when the question is about the selection
+ * ("this", or it repeats the selection's label) or names nothing found in the UI facts.
+ */
+export function namedElement(code, question, element) {
+  const words = String(question || '').toLowerCase().replace(/[^\p{L}\p{N}\s-]/gu, ' ').split(/\s+/).filter(Boolean);
+  if (!words.length) return null;
+  const selected = [element?.text, element?.ariaLabel, element?.id, element?.testId].filter(Boolean).map((x) => String(x).toLowerCase().trim());
+  const q = words.join(' ');
+  if (selected.some((s) => s.length >= 2 && q.includes(s))) return null;
+  const phrases = new Set();
+  for (let n = Math.min(4, words.length); n >= 1; n--) for (let i = 0; i + n <= words.length; i++) {
+    const ph = words.slice(i, i + n).join(' ');
+    if (ph.length >= 3 && !(n === 1 && GENERIC_UI.has(ph))) phrases.add(ph);
+  }
+  const hits = code.uiFactsByText([...phrases]);
+  if (!hits.length) return null;
+  const best = hits.sort((x, y) => y.text.length - x.text.length)[0];
+  if (selected.includes(best.text.toLowerCase())) return null;
+  return { text: best.text, tag: element?.tag };
 }
 
 function pagePathMatches(routePath, path) {

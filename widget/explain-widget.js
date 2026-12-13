@@ -4,7 +4,7 @@
 //   Two modes. User: product help from your docs, never shows code.
 //   Developer (needs a dev token unless the server is in open mode): explains the code behind
 //   what is on screen — what / how / why / design / improvements / end-to-end flow / quiz.
-// Without a server: page-only explanations with the user's own key (⚙), or proxy-url="https://.../ask".
+// Without a server: page-only explanations with the user's own key (Settings), or proxy-url="https://.../ask".
 // Other attributes: provider="anthropic|openai"  model="..."  mode="user|dev" (initial mode)
 import { ask, defaultModel } from '../src/llm.js';
 import { parseIntent, performIntent } from '../src/nav.js';
@@ -25,7 +25,24 @@ const ASK_LENSES = [
   ['explain', 'Explain'], ['what', 'What'], ['how', 'How'], ['why', 'Why'], ['design', 'Design'],
   ['improve', 'Improve'], ['bugs', 'Find bugs'], ['flow', 'Trace flow'],
 ];
-const TOOL_LENSES = [['overview', 'Architecture'], ['quiz', 'Quiz me'], ['record', '⏺ Record a click'], ['screen', '🗺 Map this screen']];
+const TOOL_LENSES = [['overview', 'Architecture'], ['quiz', 'Quiz me'], ['record', 'Record a click'], ['screen', 'Map this screen']];
+// Line icons (24px grid, stroke = currentColor, so they follow the theme). Constant markup only: never built from data.
+const svg = (body) => `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">${body}</svg>`;
+const ICONS = {
+  select: svg('<circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/>'),
+  quiz: svg('<rect x="5" y="4" width="14" height="17" rx="2"/><path d="M9 4V3h6v1"/><path d="m9 13 2 2 4-4"/>'),
+  mic: svg('<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M8 21h8"/>'),
+  send: svg('<path d="M4 12 20 4l-4 16-4-7-8-1z"/><path d="m12 13 8-9"/>'),
+  settings: svg('<path d="M4 6h10M18 6h2M4 12h4M12 12h8M4 18h12"/><circle cx="16" cy="6" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="18" cy="18" r="2"/>'),
+  close: svg('<path d="M6 6l12 12M18 6 6 18"/>'),
+  record: svg('<circle cx="12" cy="12" r="8"/><circle class="icon-fill" cx="12" cy="12" r="3.5"/>'),
+  screen: svg('<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M9 9v11"/>'),
+  overview: svg('<rect x="9" y="3" width="6" height="5" rx="1"/><rect x="3" y="16" width="6" height="5" rx="1"/><rect x="15" y="16" width="6" height="5" rx="1"/><path d="M12 8v4M6 16v-2h12v2"/>'),
+  check: svg('<path d="m5 12 5 5 9-10"/>'),
+};
+const TOOL_ICON = { overview: 'overview', quiz: 'quiz', record: 'record', screen: 'screen' };
+/** An icon as a DOM node (from the constant markup above). */
+const iconNode = (name) => document.createRange().createContextualFragment(ICONS[name]);
 const DEV_LENSES = [...ASK_LENSES, ...TOOL_LENSES];
 const LENS_LABEL = Object.fromEntries(DEV_LENSES);
 const LENS_QUESTION = {
@@ -136,8 +153,8 @@ class ExplainWidget extends HTMLElement {
             <button id="mode-user" aria-pressed="true" title="Help using the app">User</button>
             <button id="mode-dev" aria-pressed="false" title="How the code behind this screen works">Dev</button>
           </div>
-          <button id="gear" aria-label="Settings" aria-expanded="false" aria-controls="settings" title="Settings">⚙</button>
-          <button id="close" aria-label="Close">✕</button></header>
+          <button id="gear" aria-label="Settings" aria-expanded="false" aria-controls="settings" title="Settings">${ICONS.settings}</button>
+          <button id="close" aria-label="Close" title="Close">${ICONS.close}</button></header>
         <div id="settings" hidden>
           <label data-direct>Provider <select id="provider"><option value="gemini">Google Gemini</option><option value="openai">OpenAI</option><option value="anthropic">Anthropic Claude</option><option value="openai-compatible">OpenAI-compatible / custom</option></select></label>
           <label data-direct data-baseurl>Base URL <input id="baseurl" placeholder="https://... (for OpenAI-compatible / local)"></label>
@@ -150,20 +167,20 @@ class ExplainWidget extends HTMLElement {
         </div>
         <div id="readiness" hidden role="status" aria-live="polite"></div>
         <div id="lenses" hidden role="toolbar" aria-label="Explain lenses"></div>
-        <div id="target" hidden><span id="target-label"></span><button id="target-clear" type="button" aria-label="Clear selected element" title="Clear selection">✕</button></div>
+        <div id="target" hidden><span id="target-label"></span><button id="target-clear" type="button" aria-label="Clear selected element" title="Clear selection">${ICONS.close}</button></div>
         <div id="log" role="log" aria-live="polite"></div>
         <footer>
           <div id="composer-lens" class="composer-lens" hidden>
             <span class="composer-lens__label">Lens: <strong id="composer-lens-name"></strong></span>
             <span class="composer-lens__hint" id="composer-hint">Edit the question, then press Enter. Shift+Enter for a new line, Esc to remove the lens.</span>
-            <button id="composer-lens-clear" type="button" aria-label="Remove lens" title="Remove lens">✕</button>
+            <button id="composer-lens-clear" type="button" aria-label="Remove lens" title="Remove lens">${ICONS.close}</button>
           </div>
           <div class="composer-row">
-            <button id="pick" title="Pick an element to explain" aria-label="Pick an element">🎯</button>
-            <button id="quiz" title="Quiz me: explain it back" aria-label="Quiz me">🧠</button>
-            <button id="mic" title="Speak" aria-label="Speak" hidden>🎤</button>
+            <button id="pick" class="icon-button" title="Select an element on the page to explain" aria-label="Select an element">${ICONS.select}</button>
+            <button id="quiz" class="icon-button" title="Quiz me: explain it back" aria-label="Quiz me">${ICONS.quiz}</button>
+            <button id="mic" class="icon-button" title="Speak" aria-label="Speak" hidden>${ICONS.mic}</button>
             <textarea id="input" rows="1" placeholder='Ask, or say "go to pricing"' aria-label="Message" aria-describedby="composer-hint"></textarea>
-            <button id="send" aria-label="Send">➤</button>
+            <button id="send" class="icon-button icon-button--primary" aria-label="Send" title="Send (Enter)">${ICONS.send}</button>
           </div>
         </footer>
       </section>`;
@@ -238,6 +255,7 @@ class ExplainWidget extends HTMLElement {
         b.type = 'button';
         b.textContent = label;
         b.dataset.lens = lens;
+        if (TOOL_ICON[lens]) { b.textContent = ''; b.append(iconNode(TOOL_ICON[lens]), Object.assign(document.createElement('span'), { textContent: label })); }
         if (group === 'Ask') { b.setAttribute('aria-pressed', 'false'); b.title = `Write a "${label}" question you can edit before sending`; }
         b.onclick = () => this.#runLens(lens);
         g.append(b);
@@ -267,8 +285,8 @@ class ExplainWidget extends HTMLElement {
     this.history = saved.msgs.filter((m) => m.who !== 'err').map((m) => ({ role: m.who === 'user' ? 'user' : 'assistant', content: m.text }));
     if (saved.open) this.#toggle(true);
     if (!saved.msgs.length) this.#say('bot', this.server
-      ? 'Hi! Ask me how to use this page, pick something with 🎯, or say "go to <link>". Developers: switch to **Dev** to see how the code behind this screen works.'
-      : 'Hi! Ask me about this page, pick an element with 🎯, or say "go to <link>". Add an API key in ⚙ to get explanations.');
+      ? 'Hi! Ask me how to use this page, select something on it with the target button, or say "go to <link>". Developers: switch to **Dev** to see how the code behind this screen works.'
+      : 'Hi! Ask me about this page, select an element with the target button, or say "go to <link>". Add an API key in Settings to get explanations.');
     if (this.server) this.#loadConfig();
     else this.#applyMode();
   }
@@ -427,7 +445,7 @@ class ExplainWidget extends HTMLElement {
     if (mode === 'dev' && this.config?.modes?.dev === 'token' && !this.secrets.devToken && !this.config?.devUnlocked) {
       this.$('settings').hidden = false;
       this.$('gear').setAttribute('aria-expanded', 'true');
-      return this.#say('bot', 'Developer mode needs the developer token from your team. Enter it in ⚙ settings.');
+      return this.#say('bot', 'Developer mode needs the developer token from your team. Enter it in Settings.');
     }
     if (mode !== this.mode) {
       this.#sessionEpoch++;
@@ -439,7 +457,7 @@ class ExplainWidget extends HTMLElement {
     this.#applyMode();
     this.#renderReadiness();
     this.#persist();
-    if (mode === 'dev') this.#say('bot', 'Developer mode: pick something with 🎯, then choose a lens (What, How, Why, Design, Improve, Trace flow) — or just ask, e.g. "how does checkout work?".');
+    if (mode === 'dev') this.#say('bot', 'Developer mode: select something with the target button, then choose a lens (What, How, Why, Design, Improve, Trace flow) — or just ask, e.g. "how does checkout work?".');
   }
   #applyMode() {
     const dev = this.mode === 'dev' && this.#devAvailable();
@@ -541,7 +559,7 @@ class ExplainWidget extends HTMLElement {
       d.append(ul);
       box.append(d);
     }
-    for (const r of ev.runtime || []) box.append(el('div', 'evidence-row evidence-runtime', `⏺ ${r}`));
+    for (const r of ev.runtime || []) { const row = el('div', 'evidence-row evidence-runtime', null); row.append(iconNode('record'), el('span', null, r)); box.append(row); }
     if (ev.gaps?.length) {
       const d = el('details');
       d.append(el('summary', null, `Not found or uncertain (${ev.gaps.length})`));
@@ -566,8 +584,8 @@ class ExplainWidget extends HTMLElement {
         e.target.blur();
       };
       if (!ev.reused) {
-        const ok = el('button', null, '👍 Correct'); ok.dataset.verdict = 'confirm'; ok.title = 'Mark as verified (only if its citations check out)'; ok.onclick = verdict('confirm');
-        const no = el('button', null, '👎 Wrong'); no.dataset.verdict = 'reject'; no.title = 'Never reuse this answer'; no.onclick = verdict('reject');
+        const ok = el('button', null, null); ok.append(iconNode('check'), el('span', null, 'Correct')); ok.dataset.verdict = 'confirm'; ok.title = 'Mark as verified (only if its citations check out)'; ok.onclick = verdict('confirm');
+        const no = el('button', null, null); no.append(iconNode('close'), el('span', null, 'Wrong')); no.dataset.verdict = 'reject'; no.title = 'Never reuse this answer'; no.onclick = verdict('reject');
         actions.append(ok, no);
       }
       const gaps = el('button', null, "What's missing?");
@@ -700,7 +718,7 @@ class ExplainWidget extends HTMLElement {
     }
     return this.server
       ? `The server has no AI provider configured to ${action}. Set ANTHROPIC_API_KEY, OPENAI_API_KEY or OPENAI_BASE_URL on the server.`
-      : `Add an API key in ⚙ settings so I can ${action}. Navigation commands like "go to pricing" work without one.`;
+      : `Add an API key in Settings so I can ${action}. Navigation commands like "go to pricing" work without one.`;
   }
   #headers() {
     return { 'content-type': 'application/json', ...(this.secrets.devToken ? { 'x-explain-dev-token': this.secrets.devToken } : {}) };

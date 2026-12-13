@@ -27,7 +27,7 @@ export ANTHROPIC_API_KEY=...        # or OPENAI_API_KEY, or OPENAI_BASE_URL for 
 npm run demo                        # http://localhost:4173
 ```
 
-Open the chat bubble, switch to **Dev**, click 🎯, then click **Subscribe**. You'll see the click traced through `public/app.js` → `POST /api/subscribe` → `server/routes.js` → `services/billing.js` → `db/store.js`, plus *why* it can't double-charge, taken from the decision record in `docs/adr/`.
+Open the chat bubble, switch to **Dev**, click the target (select) button, then click **Subscribe**. You'll see the click traced through `public/app.js` → `POST /api/subscribe` → `server/routes.js` → `services/billing.js` → `db/store.js`, plus *why* it can't double-charge, taken from the decision record in `docs/adr/`.
 
 ## Install: one command
 
@@ -87,7 +87,7 @@ Backend not in Node? Run `serve` next to it and proxy `/explain/*` to it (nginx,
 <explain-widget server="/explain"></explain-widget>
 ```
 
-Developers click ⚙ and enter the team's dev token to unlock Dev mode. Everyone else only sees User mode.
+Developers open Settings and enter the team's dev token to unlock Dev mode. Everyone else only sees User mode.
 
 ## From the terminal
 
@@ -131,7 +131,7 @@ It's also in the widget: in Dev mode, pick an element and click **Find bugs** to
 - **Incremental:** after the first build only changed, added, deleted or renamed files are reprocessed, and unchanged code is never re-embedded. An interrupted build publishes nothing. `--full` rebuilds, `--watch` keeps it updated.
 - **Flow coverage:** for "what happens when…" questions each stage (UI → handler → API call → route → middleware → service → database → response) is reported as verified, inferred, missing or not applicable.
 - **Answers are checked:** citations the AI gives are validated against the evidence, and invented file/line references are flagged and never listed as sources. Confidence is computed, not self-reported.
-- **Question memory:** answers are pinned to the exact code they used. You can promote a correct one (`explain knowledge verify <id>` or 👍 in the widget); it is then reused without an AI call until that code changes, and becomes *stale* after.
+- **Question memory:** answers are pinned to the exact code they used. You can promote a correct one (`explain knowledge verify <id>` or **Correct** in the widget); it is then reused without an AI call until that code changes, and becomes *stale* after.
 - **Small models:** local models get a compact, token-budgeted evidence package (about 3,000 tokens; set `EXPLAIN_CONTEXT_TOKENS`). Anything left out is listed.
 
 ```bash
@@ -148,8 +148,8 @@ Embeddings are local by default; `EXPLAIN_EMBEDDINGS=ollama` or `openai` (with `
 
 Two lenses in the widget connect what is on screen to what the running app really does. No screenshots, no AI call:
 
-- **⏺ Record a click:** click any element as a user would. For the next 3 seconds the widget records the requests the app makes (method, path, status and timing only, never request data, headers, query strings or typed values; ids, tokens and emails in paths are masked) and matches them to routes in the code. Recordings *corroborate* links found in the code. They never mark anything verified on their own, because a browser can be made to report anything.
-- **🗺 Map this screen:** lists every interactive element: connected to code (with its handler and API route), seen only in a recording, in the code but with no handler found, or not found in the code index.
+- **Record a click:** click any element as a user would. For the next 3 seconds the widget records the requests the app makes (method, path, status and timing only, never request data, headers, query strings or typed values; ids, tokens and emails in paths are masked) and matches them to routes in the code. Recordings *corroborate* links found in the code. They never mark anything verified on their own, because a browser can be made to report anything.
+- **Map this screen:** lists every interactive element: connected to code (with its handler and API route), seen only in a recording, in the code but with no handler found, or not found in the code index.
 
 ## graphify: a more precise code map (optional, recommended)
 
@@ -177,7 +177,7 @@ Set one of these where the server or CLI runs:
 | `OPENAI_BASE_URL` | any OpenAI-compatible server: **Ollama** (`http://localhost:11434/v1`), LM Studio, vLLM, OpenRouter, Groq… Keeps code on your machines. |
 | `EXPLAIN_MODEL` / `EXPLAIN_PROVIDER` | pick the model / force a provider |
 
-No server at all? The widget still works on any page with each user's own key (⚙) or `proxy-url="https://your-server/ask"`. It then explains only the visible page, not the code.
+No server at all? The widget still works on any page with each user's own key (in Settings) or `proxy-url="https://your-server/ask"`. It then explains only the visible page, not the code.
 
 ## How it works
 

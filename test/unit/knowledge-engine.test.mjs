@@ -306,3 +306,23 @@ test('knowledge survives a restart, and questions about gaps are answered withou
   assert.equal(called, false);
   again.close();
 });
+
+test('a question that names another screen element wins over a stale selection', { skip }, async () => {
+  const root = shopCopy();
+  const { e } = await engineFor(root);
+  const ADD = { id: 'add-to-cart', text: 'Add to cart', tag: 'button' };
+  // The bug: Add to cart was still selected, the user asked about Subscribe, and got the cart's code path.
+  const pkg = e.retrieve({ question: 'Hey how subscribe button works?', element: ADD });
+  assert.equal(pkg.items[0].qname, 'click:sub');
+  assert.ok(pkg.items.some((i) => i.qname === 'handleSubscribe'));
+  assert.ok(!pkg.items.some((i) => i.qname === 'handleAddToCart'), 'the stale selection does not leak in');
+  assert.ok(pkg.gaps.some((g) => /names "Subscribe", not the selected element "Add to cart"/.test(g.text)), 'the switch is stated, not silent');
+  // Questions about the selection keep it.
+  assert.equal(e.retrieve({ question: 'How does this work?', element: ADD }).items[0].qname, 'click:add-to-cart');
+  assert.equal(e.retrieve({ question: 'Explain the add to cart button', element: ADD }).items[0].qname, 'click:add-to-cart');
+  // Nothing selected: the named element is found by its label.
+  const none = e.retrieve({ question: 'How does the subscribe button work?' });
+  assert.equal(none.items[0].qname, 'click:sub');
+  assert.equal(none.coverage.stages.find((s) => s.stage === 'ui_entry').status, 'inferred', 'matched by text: inferred, not verified');
+  e.close();
+});

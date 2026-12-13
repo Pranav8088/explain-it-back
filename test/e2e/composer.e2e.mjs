@@ -75,8 +75,28 @@ try {
   // 6. Grouped toolbar is labelled for assistive technology.
   assert.deepEqual(await root(page, () => [...document.querySelector('explain-widget').shadowRoot.querySelectorAll('#lenses [role="group"]')].map((g) => g.getAttribute('aria-label'))), ['Ask with a lens (editable before sending)', 'Tools']);
 
+  // 7. Professional icons: every control is an SVG icon with an accessible name; no emoji anywhere in the UI.
+  const controls = await root(page, () => {
+    const r = document.querySelector('explain-widget').shadowRoot;
+    return ['pick', 'quiz', 'mic', 'send', 'gear', 'close', 'composer-lens-clear', 'target-clear'].map((id) => { const b = r.getElementById(id); return { id, svg: !!b.querySelector('svg.icon'), label: b.getAttribute('aria-label') || '' }; });
+  });
+  for (const c of controls) { assert.ok(c.svg, `${c.id} has an SVG icon`); assert.ok(c.label, `${c.id} has an accessible name`); }
+  const ui = await root(page, () => document.querySelector('explain-widget').shadowRoot.getElementById('panel').innerText);
+  assert.doesNotMatch(ui, /[🌀-🫿☀-➿⏩-⏺]/u, 'no emoji in the widget');
+  assert.equal(await root(page, () => document.querySelector('explain-widget').shadowRoot.querySelectorAll('#lenses button[data-lens="record"] svg.icon').length), 1, 'tools carry their icon');
+
+  // 8. A question about another element than the selected one answers about what it names.
+  await page.locator('#pick').click();
+  await page.locator('#add-to-cart').click();
+  const n = calls.length;
+  await page.locator('#input').fill('Hey how subscribe button works?');
+  await page.locator('#input').press('Enter');
+  for (let t = Date.now(); calls.length === n && Date.now() - t < 5000;) await page.waitForTimeout(25);
+  assert.match(calls.at(-1).system, /handleSubscribe/);
+  assert.match(calls.at(-1).system, /names "Subscribe", not the selected element "Add to cart"/);
+
   assert.deepEqual(errors, []);
-  console.log('e2e composer: all 6 scenarios passed');
+  console.log('e2e composer: all 8 scenarios passed');
 } finally {
   await browser.close();
   server.close();
