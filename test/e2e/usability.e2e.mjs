@@ -53,7 +53,7 @@ try {
   await page.locator('#input').press('Enter');
   await page.locator('#stop').waitFor({ state: 'visible' });
   await page.locator('#stop').click();
-  await waitText(page, /Stopped\. Edit your question/);
+  await waitText(page, /Stopped\. Your question is back/);
   assert.doesNotMatch(await page.evaluate(() => document.querySelector('explain-widget').shadowRoot.getElementById('log').innerText), /answer to: a slow question/);
   delay = 300;
   await page.locator('#input').fill('after stopping');
@@ -77,8 +77,60 @@ try {
   assert.equal(await page.evaluate(() => JSON.parse(sessionStorage.getItem('explain-it-back:chat')).msgs.filter((x) => x.who === 'user').length), 0, 'reset is persisted');
   assert.equal(await page.locator('#new-chat').getAttribute('aria-label'), 'New chat');
 
+  // 5. Stop puts the question back in the message box, ready to edit.
+  delay = 8000;
+  await page.locator('#input').fill('stop and edit me');
+  await page.locator('#input').press('Enter');
+  await page.locator('#stop').waitFor({ state: 'visible' });
+  await page.locator('#stop').click();
+  assert.equal(await page.locator('#input').inputValue(), 'stop and edit me');
+  await page.locator('#input').fill('');
+  delay = 300;
+
+  // 6. Prompt library: see, edit, delete, add; persisted, and the empty chat shows the user's prompts.
+  await page.locator('#prompt-toggle').click();
+  assert.equal(await page.locator('#prompts').isVisible(), true);
+  assert.equal(await page.locator('#prompt-list .prompt-use').count(), 3, 'defaults listed');
+  await page.locator('#prompt-list .prompt').first().hover();
+  await page.locator('#prompt-list .prompt').first().getByRole('button', { name: 'Edit prompt' }).click();
+  await page.locator('#prompt-list textarea').fill('What does this page let me do');
+  await page.locator('#prompt-list textarea').press('Enter');
+  assert.equal(await page.locator('#prompt-list .prompt-use').first().innerText(), 'What does this page let me do');
+  await page.locator('#prompt-list .prompt').nth(1).hover();
+  await page.locator('#prompt-list .prompt').nth(1).getByRole('button', { name: 'Delete prompt' }).click();
+  assert.equal(await page.locator('#prompt-list .prompt-use').count(), 2, 'deleted');
+  await page.locator('#prompt-add').click();
+  await page.locator('#prompt-list textarea').fill('Which fields are required');
+  await page.getByRole('button', { name: 'Save prompt' }).click();
+  assert.deepEqual(await page.locator('#prompt-list .prompt-use').allInnerTexts(), ['What does this page let me do', 'What happens when I submit this form?', 'Which fields are required']);
+  assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('explain-it-back:prompts')).user.length), 3, 'persisted');
+  await page.locator('#prompt-list .prompt-use').last().click();
+  assert.equal(await page.locator('#input').inputValue(), 'Which fields are required', 'using a prompt fills the box');
+  assert.equal(await page.locator('#prompts').isVisible(), false, 'and closes the library');
+  const sentBefore = asked.length;
+  await page.waitForTimeout(200);
+  assert.equal(asked.length, sentBefore, 'nothing sent');
+  await page.locator('#input').fill('');
+  await page.locator('#new-chat').click();
+  assert.deepEqual(await page.locator('.starters .chip').allInnerTexts(), ['What does this page let me do', 'What happens when I submit this form?', 'Which fields are required'], 'starters follow the library');
+  await page.locator('#prompt-toggle').click();
+  await page.locator('#prompt-reset').click();
+  assert.equal(await page.locator('#prompt-list .prompt-use').count(), 3);
+  assert.match(await page.locator('.starters .chip').first().innerText(), /What is this page for/, 'reset restores defaults');
+  await page.keyboard.press('Escape');
+  assert.equal(await page.locator('#prompts').isVisible(), false, 'Esc closes the library');
+
+  // 7. Edit a sent question: it goes back to the box. Copy is offered on long answers.
+  await page.locator('#input').fill('a question to edit later');
+  await page.locator('#input').press('Enter');
+  await waitText(page, /answer to: a question to edit later/);
+  const userMsg = page.locator('#log .msg.user').last();
+  await userMsg.hover();
+  await userMsg.getByRole('button', { name: 'Edit and ask again' }).click();
+  assert.equal(await page.locator('#input').inputValue(), 'a question to edit later');
+
   assert.deepEqual(errors, []);
-  console.log('e2e usability: all 4 scenarios passed');
+  console.log('e2e usability: all 7 scenarios passed');
 } finally {
   await browser.close();
   server.close();

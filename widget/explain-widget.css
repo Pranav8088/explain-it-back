@@ -204,7 +204,7 @@ input, select { cursor: auto; font: inherit; font-size: var(--eib-font-size-md);
   font-size: var(--eib-font-size-md); font-weight: var(--eib-font-weight-strong); letter-spacing: 0.01em;
 }
 #fab:hover { background: var(--eib-color-accent-hover); color: var(--eib-color-on-accent); }
-#fab svg { width: var(--eib-launcher-icon); height: var(--eib-launcher-icon); fill: currentColor; }
+#fab .icon { width: var(--eib-launcher-icon); height: var(--eib-launcher-icon); stroke-width: 2; }
 #fab[aria-expanded='true'] { background: var(--eib-color-accent); color: var(--eib-color-on-accent); }
 
 /* ---------- 5. Panel & header ---------- */
@@ -258,6 +258,9 @@ header > span { flex: 1; font-size: var(--eib-font-size-lg); font-weight: var(--
 
 #target { display: flex; align-items: center; justify-content: space-between; gap: var(--eib-space-3); font-size: var(--eib-font-size-xs); color: var(--eib-color-fg-muted); padding: var(--eib-space-3) var(--eib-space-3) var(--eib-space-3) var(--eib-space-7); background: var(--eib-color-accent-wash); border-bottom: var(--eib-border-width) solid var(--eib-color-border-soft); }
 #target-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--eib-font-mono); font-size: var(--eib-font-size-xs); color: var(--eib-color-fg); }
+#target.picking { background: var(--eib-color-surface); }
+#target.picking #target-label { font-family: var(--eib-font-sans); color: var(--eib-color-fg-muted); }
+#target.picking #target-clear { display: none; }
 #target-clear { width: 24px; height: 24px; display: inline-flex; align-items: center; justify-content: center; border-radius: var(--eib-radius-sm); color: var(--eib-color-fg-muted); flex-shrink: 0; }
 #target-clear:hover { background: var(--eib-color-bg); color: var(--eib-color-fg); }
 
@@ -284,6 +287,17 @@ header > span { flex: 1; font-size: var(--eib-font-size-lg); font-weight: var(--
 .err { white-space: pre-wrap; padding: var(--eib-space-4) var(--eib-space-6); border-left: 2px solid var(--eib-color-missing-fg); background: var(--eib-color-bubble-error); color: var(--eib-color-fg); border-radius: 0 var(--eib-radius-sm) var(--eib-radius-sm) 0; }
 .sources { margin-top: var(--eib-space-5); padding-top: var(--eib-space-4); border-top: var(--eib-border-width) solid var(--eib-color-border-soft); font-size: var(--eib-font-size-xs); color: var(--eib-color-fg-muted); }
 .sources div { font-family: var(--eib-font-mono); font-size: var(--eib-font-size-xs); color: var(--eib-color-fg); padding: 1px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Per-message actions (Edit a question, Copy an answer): out of the way until hovered or focused. */
+.msg { position: relative; }
+.msg-actions { display: flex; gap: var(--eib-space-1); opacity: 0; transition: opacity var(--eib-motion); }
+.msg:hover .msg-actions, .msg:focus-within .msg-actions { opacity: 1; }
+.user .msg-actions { position: absolute; right: var(--eib-space-2); top: 50%; transform: translateY(-50%); background: var(--eib-color-bubble-user); }
+.bot .msg-actions { position: absolute; right: 0; top: calc(-1 * var(--eib-space-3)); background: var(--eib-color-bg); border: var(--eib-border-width) solid var(--eib-color-border); border-radius: var(--eib-radius-md); }
+.icon-button--sm { width: 26px; height: 26px; }
+.icon-button--sm .icon { width: 14px; height: 14px; }
+.icon-button.done { color: var(--eib-color-verified-fg); }
+@media (hover: none) { .msg-actions { opacity: 1; } }
 
 /* ---------- 8. Evidence: status as ink, and the trace ---------- */
 .evidence { margin-top: var(--eib-space-4); padding-top: var(--eib-space-4); border-top: var(--eib-border-width) solid var(--eib-color-border-soft); font-size: var(--eib-font-size-xs); color: var(--eib-color-fg-muted); display: grid; gap: var(--eib-space-4); }
@@ -348,6 +362,8 @@ footer textarea {
   padding: var(--eib-space-3) var(--eib-space-3); color: var(--eib-color-fg); background: transparent; border: 0; outline: none;
 }
 footer textarea::placeholder { color: var(--eib-color-fg-subtle); }
+/* The composer frame shows focus (focus-within ring); the field itself draws none. */
+footer textarea:focus-visible { outline: none; }
 .icon-button--primary { background: var(--eib-color-fg); color: var(--eib-color-bg); }
 .icon-button--primary:hover { background: var(--eib-color-accent); color: var(--eib-color-on-accent); }
 .icon-button--stop { color: var(--eib-color-missing-fg); }
@@ -366,6 +382,36 @@ footer button.on, #mic.on { color: var(--eib-color-missing-fg); background: var(
 .composer-lens button:hover { background: var(--eib-color-surface); color: var(--eib-color-fg); }
 .composer-lens button .icon { width: 14px; height: 14px; }
 
+/* Prompt library: the user's saved prompts, above the composer. */
+#prompts {
+  display: grid; gap: var(--eib-space-2); max-height: 260px; overflow-y: auto; padding: var(--eib-space-3) var(--eib-space-3) var(--eib-space-4);
+  border: var(--eib-border-width) solid var(--eib-color-border); border-radius: var(--eib-radius-xl); background: var(--eib-color-bg);
+}
+.prompts-head { display: flex; align-items: center; justify-content: space-between; padding: 0 var(--eib-space-2) var(--eib-space-1) var(--eib-space-3); font-size: var(--eib-font-size-xs); font-weight: var(--eib-font-weight-strong); color: var(--eib-color-fg-muted); }
+#prompt-reset { font-size: var(--eib-font-size-xs); font-weight: normal; color: var(--eib-color-fg-muted); padding: var(--eib-space-1) var(--eib-space-3); border-radius: var(--eib-radius-sm); }
+#prompt-reset:hover { color: var(--eib-color-fg); background: var(--eib-color-surface); }
+#prompt-list { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--eib-space-1); }
+.prompt { display: flex; align-items: center; gap: var(--eib-space-1); border-radius: var(--eib-radius-md); }
+.prompt:hover, .prompt:focus-within { background: var(--eib-color-surface); }
+.prompt-use { flex: 1; min-width: 0; text-align: left; padding: var(--eib-space-3) var(--eib-space-3); font-size: var(--eib-font-size-sm); color: var(--eib-color-fg); overflow-wrap: anywhere; }
+.prompt .icon-button--sm { opacity: 0; }
+.prompt:hover .icon-button--sm, .prompt:focus-within .icon-button--sm { opacity: 1; }
+.prompt .icon-button--sm:hover { background: var(--eib-color-bg); }
+@media (hover: none) { .prompt .icon-button--sm { opacity: 1; } }
+.prompt--editing { display: grid; gap: var(--eib-space-3); padding: var(--eib-space-2); background: var(--eib-color-surface); }
+.prompt--editing textarea { font: inherit; font-size: var(--eib-font-size-sm); width: 100%; resize: vertical; padding: var(--eib-space-3) var(--eib-space-4); color: var(--eib-color-fg); background: var(--eib-color-bg); border: var(--eib-border-width) solid var(--eib-color-border-strong); border-radius: var(--eib-radius-md); }
+.prompt--editing textarea:focus { outline: none; border-color: var(--eib-color-accent); box-shadow: 0 0 0 3px var(--eib-color-accent-wash); }
+.prompt-edit-actions { display: flex; gap: var(--eib-space-3); }
+.btn-primary { padding: var(--eib-space-2) var(--eib-space-6); font-size: var(--eib-font-size-xs); font-weight: 500; background: var(--eib-color-fg); color: var(--eib-color-bg); border-radius: var(--eib-radius-md); }
+.btn-primary:hover { background: var(--eib-color-accent); color: var(--eib-color-on-accent); }
+.btn-quiet { padding: var(--eib-space-2) var(--eib-space-5); font-size: var(--eib-font-size-xs); color: var(--eib-color-fg-muted); border-radius: var(--eib-radius-md); }
+.btn-quiet:hover { background: var(--eib-color-bg); color: var(--eib-color-fg); }
+.prompt-empty { padding: var(--eib-space-3); font-size: var(--eib-font-size-xs); color: var(--eib-color-fg-subtle); }
+#prompt-add { justify-self: start; display: inline-flex; align-items: center; gap: var(--eib-space-3); margin-left: var(--eib-space-1); padding: var(--eib-space-2) var(--eib-space-3); font-size: var(--eib-font-size-sm); color: var(--eib-color-accent); border-radius: var(--eib-radius-md); }
+#prompt-add:hover { background: var(--eib-color-accent-wash); }
+#prompt-add .icon { width: 14px; height: 14px; }
+#prompt-toggle.on { color: var(--eib-color-accent); background: var(--eib-color-accent-wash); }
+
 /* ---------- 11. Element picker overlay (never touches the host page's own styles) ---------- */
 #pick-outline {
   position: fixed; pointer-events: none; z-index: var(--eib-z-picker);
@@ -380,7 +426,7 @@ footer button.on, #mic.on { color: var(--eib-color-missing-fg); background: var(
 .starters .chip { padding: var(--eib-space-2) var(--eib-space-4); border-radius: var(--eib-radius-md); color: var(--eib-color-accent); text-align: left; transition: background var(--eib-motion); }
 .starters .chip:hover { background: var(--eib-color-accent-wash); }
 .msg.queued { opacity: 0.6; }
-.msg.queued::after { content: ' (waiting)'; font-weight: normal; font-size: var(--eib-font-size-xs); color: var(--eib-color-fg-muted); }
+.msg.queued .msg-text::after { content: ' (waiting)'; font-weight: normal; font-size: var(--eib-font-size-xs); color: var(--eib-color-fg-muted); }
 .thinking { font-size: var(--eib-font-size-sm); color: var(--eib-color-fg-muted); padding-left: var(--eib-space-1); }
 .thinking::after { content: ''; display: inline-block; width: 1em; text-align: left; animation: eib-dots 1.2s steps(4, end) infinite; }
 @keyframes eib-dots { 0% { content: ''; } 25% { content: '.'; } 50% { content: '..'; } 75% { content: '...'; } }

@@ -18,6 +18,8 @@ const CHAT_KEY = 'explain-it-back:chat';
 // API keys and developer tokens: kept for this browser tab only (sessionStorage) unless the user ticks
 // "Remember on this device". localStorage is readable by any script on the page, forever.
 const SECRETS_KEY = 'explain-it-back:secrets';
+// The user's own prompt library, per mode. Absent = the defaults (STARTERS).
+const PROMPTS_KEY = 'explain-it-back:prompts';
 const QUIZ_LENGTH = 3;
 const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
 // Question lenses fill the message box with an editable question; tools act immediately.
@@ -46,14 +48,21 @@ const ICONS = {
   screen: svg('<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M9 9v11"/>'),
   overview: svg('<rect x="9" y="3" width="6" height="5" rx="1"/><rect x="3" y="16" width="6" height="5" rx="1"/><rect x="15" y="16" width="6" height="5" rx="1"/><path d="M12 8v4M6 16v-2h12v2"/>'),
   check: svg('<path d="m5 12 5 5 9-10"/>'),
-  newChat: svg('<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>'),
+  newChat: svg('<rect x="4" y="4" width="16" height="16" rx="3"/><path d="M12 8.5v7M8.5 12h7"/>'),
+  edit: svg('<path d="M12 20h8"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>'),
+  prompts: svg('<path d="M7 3h10a1 1 0 0 1 1 1v17l-6-4-6 4V4a1 1 0 0 1 1-1z"/>'),
+  trash: svg('<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>'),
+  copy: svg('<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a1 1 0 0 1 1-1h10"/>'),
+  plus: svg('<path d="M12 5v14M5 12h14"/>'),
   stop: svg('<rect class="icon-fill" x="7" y="7" width="10" height="10" rx="1.5"/>'),
 };
-// Starter questions shown in an empty chat. Clicking one fills the message box (editable); nothing is sent.
+// Default prompts. The user can edit, delete and add their own (Prompts button); the empty chat shows them too.
+// Clicking one fills the message box to edit; nothing is sent until the user sends it.
 const STARTERS = {
   user: ['What is this page for?', 'How do I use this page?', 'What happens when I submit this form?'],
   dev: ['How does this page work, end to end?', 'Which API calls does this page make?', 'Where is the data for this page stored?'],
 };
+const PROMPT_MAX = 500;
 const TOOL_ICON = { overview: 'overview', quiz: 'quiz', record: 'record', screen: 'screen' };
 /** An icon as a DOM node (from the constant markup above). */
 const iconNode = (name) => document.createRange().createContextualFragment(ICONS[name]);
@@ -69,13 +78,14 @@ const LENS_QUESTION = {
   flow: (s) => `Trace the full flow of ${s}, end to end.`,
   bugs: (s) => `Find bugs in ${s} and the code it runs.`,
 };
-const DEFAULT_PLACEHOLDER = 'Ask, or say "go to pricing"';
+const DEFAULT_PLACEHOLDER = 'Ask about this page, or "go to pricing"…';
 
 // All styling lives in widget/explain-widget.css (design tokens, light/dark themes, responsive rules).
 const STYLESHEET = new URL('./explain-widget.css', import.meta.url).href;
 const STATUS_LABEL = { verified: 'verified', inferred: 'inferred', missing: 'missing', unresolved: 'unresolved', not_detected: 'not detected', not_applicable: 'n/a' };
 
-const ICON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H9l-5 4v-4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z"/></svg>';
+// Launcher: the conventional chat bubble, drawn in the same line style as the other icons.
+const ICON = svg('<path d="M20 11.5a7.5 7.5 0 0 1-10.9 6.7L4 19.5l1.3-4.4A7.5 7.5 0 1 1 20 11.5z"/><path d="M8.5 11.5h.01M12 11.5h.01M15.5 11.5h.01"/>');
 
 const isTypedField = (el) => /^(input|textarea|select)$/i.test(el?.tagName || '') && !['submit', 'button', 'reset', 'image'].includes(String(el.type || '').toLowerCase());
 
@@ -162,7 +172,7 @@ class ExplainWidget extends HTMLElement {
       <button id="fab" aria-label="Open assistant" aria-expanded="false" aria-controls="panel" title="Ask about this page" hidden>${ICON}<span class="fab-label">Explain</span></button>
       <div id="pick-outline" hidden aria-hidden="true"></div>
       <section id="panel" hidden aria-label="Page assistant" data-state="IDLE">
-        <header><span>Explain this</span>
+        <header><span>Explain this page</span>
           <div id="modes" role="group" aria-label="Mode" hidden>
             <button id="mode-user" aria-pressed="true" title="Help using the app">User</button>
             <button id="mode-dev" aria-pressed="false" title="How the code behind this screen works">Dev</button>
@@ -187,14 +197,20 @@ class ExplainWidget extends HTMLElement {
         <footer>
           <div id="composer-lens" class="composer-lens" hidden>
             <span class="composer-lens__label">Lens: <strong id="composer-lens-name"></strong></span>
-            <span class="composer-lens__hint" id="composer-hint">Edit the question, then press Enter. Shift+Enter for a new line, Esc to remove the lens.</span>
+            <span class="composer-lens__hint" id="composer-hint">Edit it, then press Enter. Esc removes the lens.</span>
             <button id="composer-lens-clear" type="button" aria-label="Remove lens" title="Remove lens">${ICONS.close}</button>
           </div>
+          <div id="prompts" hidden role="region" aria-label="Saved prompts">
+            <div class="prompts-head"><span>Prompts</span><button id="prompt-reset" type="button" title="Put back the default prompts for this mode">Reset to defaults</button></div>
+            <ul id="prompt-list"></ul>
+            <button id="prompt-add" type="button">${ICONS.plus}<span>Add prompt</span></button>
+          </div>
           <div class="composer-row">
+            <button id="prompt-toggle" class="icon-button" type="button" aria-label="Prompts" aria-expanded="false" aria-controls="prompts" title="Saved prompts: use, edit or add">${ICONS.prompts}</button>
             <button id="pick" class="icon-button" title="Select an element on the page to explain" aria-label="Select an element">${ICONS.select}</button>
             <button id="quiz" class="icon-button" title="Quiz me: explain it back" aria-label="Quiz me">${ICONS.quiz}</button>
             <button id="mic" class="icon-button" title="Speak" aria-label="Speak" hidden>${ICONS.mic}</button>
-            <textarea id="input" rows="1" placeholder='Ask, or say "go to pricing"' aria-label="Message" aria-describedby="composer-hint"></textarea>
+            <textarea id="input" rows="1" aria-label="Message" aria-describedby="composer-hint"></textarea>
             <button id="stop" class="icon-button icon-button--stop" aria-label="Stop the answer" title="Stop the answer" hidden>${ICONS.stop}</button>
             <button id="send" class="icon-button icon-button--primary" aria-label="Send" title="Send (Enter)">${ICONS.send}</button>
           </div>
@@ -214,7 +230,6 @@ class ExplainWidget extends HTMLElement {
         e.preventDefault();
         e.stopPropagation();
         this.#stopPick();
-        this.#say('bot', 'Element selection cancelled.');
         $('input').focus();
         return;
       }
@@ -222,6 +237,13 @@ class ExplainWidget extends HTMLElement {
         e.preventDefault();
         e.stopPropagation();
         this.recorder.cancel();
+        return;
+      }
+      if (!$('prompts').hidden) {
+        e.preventDefault();
+        e.stopPropagation();
+        this.#togglePrompts(false);
+        $('prompt-toggle').focus();
         return;
       }
       if (!$('settings').hidden) {
@@ -242,10 +264,14 @@ class ExplainWidget extends HTMLElement {
     $('send').onclick = () => this.#submit();
     $('stop').onclick = () => this.#stopAnswer();
     $('new-chat').onclick = () => this.#newChat();
+    $('prompt-toggle').onclick = () => this.#togglePrompts();
+    $('prompt-add').onclick = () => this.#editPrompt(null);
+    $('prompt-reset').onclick = () => { this.#storePrompts(null); this.#renderPrompts(); this.#refreshStarters(); };
     $('input').onkeydown = (e) => {
       if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); this.#submit(); return; }
       if (e.key === 'Escape' && this.composeLens) { e.preventDefault(); e.stopPropagation(); this.#setComposeLens(null, { keepText: true }); }
     };
+    $('input').placeholder = DEFAULT_PLACEHOLDER;
     $('input').oninput = () => this.#autosize();
     $('composer-lens-clear').onclick = () => { this.#setComposeLens(null, { keepText: true }); $('input').focus(); };
     $('pick').onclick = () => this.#togglePick();
@@ -369,8 +395,10 @@ class ExplainWidget extends HTMLElement {
   #stopAnswer() {
     if (!this.#pendingCtrl) return;
     this.#abortInFlight();
-    this.#say('bot', 'Stopped. Edit your question and send it again, or ask something else.');
-    this.$('input').focus();
+    this.#say('bot', 'Stopped. Your question is back in the message box to edit.');
+    const input = this.$('input');
+    if (!input.value.trim() && this.lastAsked) { input.value = this.lastAsked; this.#autosize(); input.select(); }
+    input.focus();
   }
   /** A fresh conversation: history, quiz, selection, lens and anything pending or queued are cleared. */
   #newChat() {
@@ -389,27 +417,131 @@ class ExplainWidget extends HTMLElement {
     this.#persist();
     this.$('input').focus();
   }
-  /** The empty-chat message, with starter questions that fill the message box when clicked. */
+  /** The empty-chat message, with the saved prompts as starters (they fill the message box when clicked). */
   #welcome() {
     const dev = this.mode === 'dev';
     this.#say('bot', dev
-      ? 'Developer mode. Three ways to ask:\n1. Type any question about the code, e.g. "how does checkout work?"\n2. Select an element with the target button, then choose a lens (How, Why, Trace flow...). You can edit the question before sending.\n3. Use Tools: Architecture, Record a click, Map this screen.'
+      ? 'Ask about the code behind this screen, or select an element and choose a lens. Lens questions can be edited before sending.'
       : this.server
-        ? 'Hi! Ask how to use this page, select something on it with the target button, or say "go to <link>". Developers: switch to **Dev** to see how the code behind this screen works.'
-        : 'Hi! Ask about this page, select an element with the target button, or say "go to <link>". Add an API key in Settings to get explanations.');
+        ? 'Ask how to use this page, or select an element to explain it. Developers can switch to **Dev** for the code behind it.'
+        : 'Ask about this page, or select an element to explain it. Answers need an API key (Settings).');
     const row = document.createElement('div');
     row.className = 'starters';
     row.setAttribute('role', 'group');
-    row.setAttribute('aria-label', 'Starter questions');
-    for (const q of STARTERS[dev ? 'dev' : 'user']) {
+    row.setAttribute('aria-label', 'Suggested prompts');
+    this.$('log').append(row);
+    this.#refreshStarters();
+  }
+  /** Re-fills the empty-chat suggestions from the prompt library. */
+  #refreshStarters() {
+    const row = this.$('log').querySelector('.starters');
+    if (!row) return;
+    row.replaceChildren();
+    for (const q of this.#prompts().slice(0, 5)) {
       const b = document.createElement('button');
       b.type = 'button';
       b.className = 'chip';
       b.textContent = q;
-      b.onclick = () => { const i = this.$('input'); i.value = q; this.#autosize(); i.focus(); i.select(); };
+      b.onclick = () => this.#usePrompt(q);
       row.append(b);
     }
-    this.$('log').append(row);
+  }
+
+  // ---------- prompt library: the user's own prompts, per mode ----------
+  #promptMode() { return this.mode === 'dev' ? 'dev' : 'user'; }
+  #prompts() {
+    const all = this.#load(localStorage, PROMPTS_KEY, {});
+    const list = all?.[this.#promptMode()];
+    return Array.isArray(list) ? list.filter((x) => typeof x === 'string' && x.trim()) : STARTERS[this.#promptMode()].slice();
+  }
+  /** Saves this mode's list; null puts back the defaults. */
+  #storePrompts(list) {
+    const all = this.#load(localStorage, PROMPTS_KEY, {}) || {};
+    if (list) all[this.#promptMode()] = list; else delete all[this.#promptMode()];
+    try { localStorage.setItem(PROMPTS_KEY, JSON.stringify(all)); } catch {}
+  }
+  #usePrompt(q) {
+    const i = this.$('input');
+    i.value = q;
+    this.#autosize();
+    this.#togglePrompts(false);
+    i.focus();
+    i.select();
+  }
+  #togglePrompts(open = this.$('prompts').hidden) {
+    this.$('prompts').hidden = !open;
+    this.$('prompt-toggle').setAttribute('aria-expanded', String(!!open));
+    this.$('prompt-toggle').classList.toggle('on', !!open);
+    if (open) this.#renderPrompts();
+  }
+  #renderPrompts() {
+    const ul = this.$('prompt-list');
+    ul.replaceChildren();
+    const list = this.#prompts();
+    if (!list.length) {
+      ul.append(Object.assign(document.createElement('li'), { className: 'prompt-empty', textContent: 'No prompts. Add one, or reset to the defaults.' }));
+    }
+    list.forEach((q, i) => {
+      const li = document.createElement('li');
+      li.className = 'prompt';
+      const use = Object.assign(document.createElement('button'), { type: 'button', className: 'prompt-use', textContent: q, title: 'Put in the message box to edit and send' });
+      use.onclick = () => this.#usePrompt(q);
+      const edit = this.#iconButton('edit', 'Edit prompt', () => this.#editPrompt(i));
+      const del = this.#iconButton('trash', 'Delete prompt', () => {
+        const next = this.#prompts();
+        next.splice(i, 1);
+        this.#storePrompts(next);
+        this.#renderPrompts();
+        this.#refreshStarters();
+        this.$('prompt-add').focus();
+      });
+      li.append(use, edit, del);
+      ul.append(li);
+    });
+  }
+  /** Edits prompt `index` in place, or adds one (index null; starts from what is in the message box). */
+  #editPrompt(index) {
+    const ul = this.$('prompt-list');
+    const list = this.#prompts();
+    const li = document.createElement('li');
+    li.className = 'prompt prompt--editing';
+    const field = document.createElement('textarea');
+    field.rows = 2;
+    field.maxLength = PROMPT_MAX;
+    field.setAttribute('aria-label', index == null ? 'New prompt' : 'Edit prompt');
+    field.value = index == null ? this.$('input').value.trim() : list[index];
+    const save = () => {
+      const text = field.value.trim();
+      if (!text) return field.focus();
+      const next = this.#prompts();
+      if (index == null) next.push(text); else next[index] = text;
+      this.#storePrompts(next);
+      this.#renderPrompts();
+      this.#refreshStarters();
+    };
+    const cancel = () => this.#renderPrompts();
+    field.onkeydown = (e) => {
+      if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); save(); }
+      if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); cancel(); }
+    };
+    const actions = document.createElement('div');
+    actions.className = 'prompt-edit-actions';
+    const ok = Object.assign(document.createElement('button'), { type: 'button', className: 'btn-primary', textContent: 'Save prompt' });
+    ok.onclick = save;
+    const no = Object.assign(document.createElement('button'), { type: 'button', className: 'btn-quiet', textContent: 'Cancel' });
+    no.onclick = cancel;
+    actions.append(ok, no);
+    li.append(field, actions);
+    if (index == null) { ul.querySelector('.prompt-empty')?.remove(); ul.append(li); } else ul.children[index].replaceWith(li);
+    field.focus();
+    field.select();
+  }
+  #iconButton(icon, label, onclick) {
+    const b = Object.assign(document.createElement('button'), { type: 'button', className: 'icon-button icon-button--sm', title: label });
+    b.setAttribute('aria-label', label);
+    b.append(iconNode(icon));
+    b.onclick = onclick;
+    return b;
   }
   #abortInFlight() {
     if (this.#pendingCtrl) {
@@ -442,11 +574,11 @@ class ExplainWidget extends HTMLElement {
     $('settings').hidden = true;
     $('gear').setAttribute('aria-expanded', 'false');
     if (this.server) {
-      this.#say('bot', this.secrets.devToken ? `Saved. Developer token kept ${this.secrets.remember ? 'on this device' : 'for this tab only'}.` : 'Saved.');
+      this.#say('bot', this.secrets.devToken ? `Settings saved. The developer token is kept ${this.secrets.remember ? 'on this device' : 'for this tab only'}.` : 'Settings saved.');
       this.#loadConfig();
     } else {
       const hasDirect = this.#canAsk();
-      this.#say('bot', hasDirect ? `Saved. AI explanations are on (${this.secrets.apiKey ? `key kept ${this.secrets.remember ? 'on this device' : 'for this tab only'}` : 'local endpoint'}).` : 'Saved. No API key yet, so only navigation commands work.');
+      this.#say('bot', hasDirect ? `Settings saved. Answers are on (${this.secrets.apiKey ? `key kept ${this.secrets.remember ? 'on this device' : 'for this tab only'}` : 'local endpoint'}).` : 'Settings saved. Without an API key only navigation works.');
     }
   }
   #loadConfig() {
@@ -509,7 +641,7 @@ class ExplainWidget extends HTMLElement {
     if (mode === 'dev' && this.config?.modes?.dev === 'token' && !this.secrets.devToken && !this.config?.devUnlocked) {
       this.$('settings').hidden = false;
       this.$('gear').setAttribute('aria-expanded', 'true');
-      return this.#say('bot', 'Developer mode needs the developer token from your team. Enter it in Settings.');
+      return this.#say('bot', 'Dev mode needs the developer token from your team. Enter it in Settings.');
     }
     if (mode !== this.mode) {
       this.#sessionEpoch++;
@@ -527,9 +659,8 @@ class ExplainWidget extends HTMLElement {
       this.$('log').replaceChildren();
       this.#welcome();
       this.#persist();
-    } else if (mode === 'dev') {
-      this.#say('bot', 'Developer mode: select something with the target button, then choose a lens (What, How, Why, Design, Improve, Trace flow) to write an editable question, or just ask, e.g. "how does checkout work?".');
     }
+    if (!this.$('prompts').hidden) this.#renderPrompts();
   }
   #applyMode() {
     const dev = this.mode === 'dev' && this.#devAvailable();
@@ -538,7 +669,7 @@ class ExplainWidget extends HTMLElement {
     this.$('mode-user').setAttribute('aria-pressed', String(!dev));
     this.$('mode-dev').setAttribute('aria-pressed', String(dev));
     this.$('lenses').hidden = !dev;
-    this.$('panel').querySelector('header span').textContent = dev ? 'How this works (dev)' : 'Explain this';
+    this.$('panel').querySelector('header span').textContent = dev ? 'Explain the code' : 'Explain this page';
     this.#showTarget();
     this.#syncState();
   }
@@ -561,7 +692,11 @@ class ExplainWidget extends HTMLElement {
     const t = this.$('target');
     const lbl = this.$('target-label');
     const d = this.#currentElement();
-    if (d && this.mode === 'dev') {
+    t.classList.toggle('picking', !!this.picking);
+    if (this.picking) {
+      lbl.textContent = 'Click an element on the page. Esc cancels.';
+      t.hidden = false;
+    } else if (d && this.mode === 'dev') {
       lbl.textContent = `Selected: <${d.tag}> ${d.text ? `"${d.text.slice(0, 50)}"` : d.id ? `#${d.id}` : ''}${d.detached ? ' (re-rendered)' : ''}`;
       t.hidden = false;
     } else t.hidden = true;
@@ -576,7 +711,7 @@ class ExplainWidget extends HTMLElement {
     d.className = `msg ${who}`;
     d.dataset.who = who;
     if (who === 'bot') d.append(renderMarkdown(text)); // safe: builds DOM nodes, never parses HTML
-    else d.textContent = text;
+    else d.append(Object.assign(document.createElement('span'), { className: 'msg-text', textContent: text }));
     if (sources?.length) {
       const s = document.createElement('div');
       s.className = 'sources';
@@ -589,9 +724,32 @@ class ExplainWidget extends HTMLElement {
       d.append(s);
     }
     if (who === 'bot' && evidence) d.append(this.#evidence(evidence, answerId));
+    const actions = this.#messageActions(who, text);
+    if (actions.childElementCount) d.append(actions);
     this.$('log').append(d);
     this.$('log').scrollTop = this.$('log').scrollHeight;
     return d;
+  }
+  /** Edit (a question: back into the message box) and Copy (an answer). Shown on hover or focus. */
+  #messageActions(who, text) {
+    const bar = document.createElement('div');
+    bar.className = 'msg-actions';
+    if (who === 'user') {
+      bar.append(this.#iconButton('edit', 'Edit and ask again', () => {
+        const i = this.$('input');
+        i.value = text;
+        this.#autosize();
+        i.focus();
+        i.select();
+      }));
+    } else if (who === 'bot' && text.length > 80) {
+      const copy = this.#iconButton('copy', 'Copy answer', async () => {
+        try { await navigator.clipboard.writeText(text); copy.title = 'Copied'; copy.setAttribute('aria-label', 'Copied'); copy.classList.add('done'); } catch { copy.title = 'Copy failed'; }
+        setTimeout(() => { copy.title = 'Copy answer'; copy.setAttribute('aria-label', 'Copy answer'); copy.classList.remove('done'); }, 1500);
+      });
+      bar.append(copy);
+    }
+    return bar;
   }
   #say(who, text, sources, evidence, answerId) {
     const ev = evidence ? compactEvidence(evidence) : null;
@@ -655,7 +813,7 @@ class ExplainWidget extends HTMLElement {
           const res = await fetch(`${this.server}/feedback`, { method: 'POST', headers: this.#headers(), body: JSON.stringify({ answerId, verdict: v }) });
           const data = await res.json().catch(() => ({}));
           if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
-          this.#say('bot', data.ok ? (v === 'confirm' ? 'Thanks: this answer is now verified knowledge and will be reused while its code is unchanged.' : 'Thanks: this answer will not be reused.') : `Not marked verified: ${data.reason}`);
+          this.#say('bot', data.ok ? (v === 'confirm' ? 'Marked correct. This answer will be reused while its code is unchanged.' : 'Marked wrong. This answer will not be reused.') : `Not marked verified: ${data.reason}`);
         } catch (err) {
           for (const b of actions.querySelectorAll('button[data-verdict]')) b.disabled = false;
           this.#say('err', String(err.message || err));
@@ -756,6 +914,8 @@ class ExplainWidget extends HTMLElement {
   /** Public: send a message as if typed. Queued behind anything still running. */
   send(text, { lens } = {}) {
     const epoch = this.#sessionEpoch;
+    // Suggestions are for an empty chat only; the Prompts button keeps them at hand afterwards.
+    this.$('log').querySelector('.starters')?.remove();
     // Shown immediately, even while an earlier answer is still loading.
     const bubble = this.#say('user', text);
     const waiting = this.#busy > 0;
@@ -789,6 +949,7 @@ class ExplainWidget extends HTMLElement {
       return this.#say('bot', this.#cannotAskMessage('explain this'));
     }
     this.history.push({ role: 'user', content: text });
+    this.lastAsked = text;
     try {
       const { text: answer, sources, evidence, answerId } = await this.#ask({ messages: this.history.slice(-10), lens: lens || 'explain' });
       if (myEpoch !== this.#sessionEpoch) { this.history.pop(); return; }
@@ -814,7 +975,7 @@ class ExplainWidget extends HTMLElement {
     }
     return this.server
       ? `The server has no AI provider configured to ${action}. Set ANTHROPIC_API_KEY, OPENAI_API_KEY or OPENAI_BASE_URL on the server.`
-      : `Add an API key in Settings so I can ${action}. Navigation commands like "go to pricing" work without one.`;
+      : `Add an API key in Settings to ${action}. Navigation ("go to pricing") works without one.`;
   }
   #headers() {
     return { 'content-type': 'application/json', ...(this.secrets.devToken ? { 'x-explain-dev-token': this.secrets.devToken } : {}) };
@@ -925,7 +1086,7 @@ class ExplainWidget extends HTMLElement {
     this.#stopPick();
     const server = new URL(this.server, location.href).href;
     this.recorder ||= createRecorder({ win: window, exclude: (url) => { try { return new URL(url, location.href).href.startsWith(server); } catch { return false; } } });
-    this.#say('bot', 'Recording: click the element in the app as a user would. It will really run. I watch only the requests it makes in the next 3 seconds (method, path, status; never data). Esc cancels.');
+    this.#say('bot', 'Recording. Click the element as a user would (the click really runs). Only the requests it makes in the next 3 seconds are recorded: method, path and status, never data. Esc cancels.');
     this.#syncState();
     const result = await this.recorder.record({ ignore: this, windowMs: 3000 });
     this.#syncState();
@@ -962,7 +1123,7 @@ class ExplainWidget extends HTMLElement {
   #setQuiz(quiz) {
     this.quiz = quiz;
     this.$('panel').classList.toggle('quiz-on', !!quiz);
-    this.$('input').placeholder = quiz ? 'Your answer (or hint / skip / quit)' : 'Ask, or say "go to pricing"';
+    this.$('input').placeholder = quiz ? 'Your answer, or hint, skip, quit…' : DEFAULT_PLACEHOLDER;
     this.$('quiz').title = quiz ? 'Stop the quiz' : 'Quiz me: explain it back';
     this.#syncState();
   }
@@ -972,13 +1133,13 @@ class ExplainWidget extends HTMLElement {
     const about = this.mode === 'dev' ? (el ? 'the code behind the selected element' : 'the code behind this screen') : 'this page';
     const focus = el ? el.text || el.id || el.ariaLabel : undefined;
     this.#setQuiz({ index: 1, total: QUIZ_LENGTH, focus, msgs: [{ role: 'user', content: quizStart(QUIZ_LENGTH) }] });
-    this.#say('bot', `Quiz time: ${QUIZ_LENGTH} questions about ${about}. Answer in your own words. Say "hint", "skip" or "quit" any time.`);
+    this.#say('bot', `Quiz: ${QUIZ_LENGTH} questions about ${about}. Answer in your own words. Type "hint", "skip" or "quit" at any time.`);
     await this.#quizStep(false, null);
   }
   async #quizAnswer(text) {
     if (parseQuizCommand(text) === 'quit') {
       this.#setQuiz(null);
-      return this.#say('bot', 'Quiz stopped. Say "quiz me" to start again.');
+      return this.#say('bot', 'Quiz stopped.');
     }
     const before = { index: this.quiz.index, len: this.quiz.msgs.length };
     const turn = quizTurn({ index: this.quiz.index, total: this.quiz.total, input: text });
@@ -996,7 +1157,7 @@ class ExplainWidget extends HTMLElement {
       quiz.msgs.push({ role: 'assistant', content: reply });
       if (last) this.#setQuiz(null);
       this.#say('bot', reply);
-      if (last) this.#say('bot', 'Quiz finished. Say "quiz me" for another round.');
+      if (last) this.#say('bot', 'Quiz finished.');
     } catch (e) {
       if (before && this.quiz === quiz) {
         quiz.index = before.index; // the learner can simply send the same answer again
@@ -1046,7 +1207,6 @@ class ExplainWidget extends HTMLElement {
   #togglePick() {
     if (this.picking) {
       this.#stopPick();
-      this.#say('bot', 'Element selection cancelled.');
       return;
     }
     this.#startPick();
@@ -1061,18 +1221,17 @@ class ExplainWidget extends HTMLElement {
     this.picking = false;
     this.$('pick')?.classList.remove('on');
     this.$('pick')?.setAttribute('aria-pressed', 'false');
+    if (this.$('target')) this.#showTarget();
     this.#syncState();
   }
   #startPick() {
     this.#stopPick();
     this.recorder?.cancel();
-    this.#say('bot', this.mode === 'dev'
-      ? 'Click any element on the page to select it, then choose a lens above. Press Esc to cancel.'
-      : 'Click any element on the page and I will explain it. Press Esc to cancel.');
     const outline = this.$('pick-outline');
     this.picking = true;
     this.$('pick')?.classList.add('on');
     this.$('pick')?.setAttribute('aria-pressed', 'true');
+    this.#showTarget();
     this.#syncState();
     const clear = () => { outline.hidden = true; };
     const over = (e) => {
@@ -1091,6 +1250,7 @@ class ExplainWidget extends HTMLElement {
       document.removeEventListener('mouseover', over, true);
       document.removeEventListener('click', click, true);
       document.removeEventListener('keydown', key, true);
+      this.#showTarget();
       this.#syncState();
     };
     this.#pickStop = stop;
@@ -1105,8 +1265,6 @@ class ExplainWidget extends HTMLElement {
       this.#syncState();
       const d = this.#currentElement();
       if (this.mode === 'dev') {
-        const label = d.text ? ` "${d.text.slice(0, 60)}"` : d.id ? ` #${d.id}` : '';
-        this.#say('bot', `Selected <${d.tag}>${label}. Choose a lens above to write an editable question, or type your own.`);
         this.$('lenses').querySelector('button')?.focus();
         return;
       }
@@ -1117,7 +1275,6 @@ class ExplainWidget extends HTMLElement {
       e.preventDefault();
       e.stopPropagation();
       stop();
-      this.#say('bot', 'Element selection cancelled.');
       this.$('input')?.focus();
     };
     document.addEventListener('mouseover', over, true);
