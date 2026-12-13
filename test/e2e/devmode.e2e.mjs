@@ -26,37 +26,37 @@ try {
   await page.goto(url);
   await page.locator('#fab').click();
 
-  // 1. User mode: help from docs, no code in the prompt, answer rendered as safe markdown.
+  // 1. Locked until the developer enters the team token: no code tools, no model call, and the panel says why.
+  assert.equal(await page.locator('#lenses').isVisible(), false, 'no code tools without developer access');
+  assert.match(await page.locator('#readiness').innerText(), /Locked/);
+  assert.equal(await page.locator('#modes').count(), 0, 'there is no User/Dev switch');
+  await page.locator('#input').fill('how do I subscribe?');
+  await page.locator('#input').press('Enter');
+  await page.waitForFunction(() => /developer token/.test(document.querySelector('explain-widget').shadowRoot.querySelector('#log .msg:last-child')?.textContent || ''));
+  assert.equal(calls.length, 0, 'a locked widget never calls the model');
+
+  // 2. Entering the team token unlocks the code tools; answers render as safe markdown.
+  await page.locator('#gear').click();
+  assert.equal(await page.locator('#key').isVisible(), false, 'no API key field when a server holds the key');
+  await page.locator('#devtoken').fill('team-secret');
+  await page.locator('#save').click();
+  await page.locator('#lenses').waitFor({ state: 'visible' });
   await page.locator('#input').fill('how do I subscribe?');
   await page.locator('#input').press('Enter');
   await answers(page, 1);
   assert.equal(calls.length, 1);
-  assert.match(calls[0].system, /Help for users/);
-  assert.doesNotMatch(calls[0].system, /<code |createSubscription/);
+  assert.match(calls[0].system, /senior engineer/, 'every question gets the developer prompt');
+  assert.doesNotMatch(calls[0].system, /Never reveal source code/, 'the end-user prompt no longer exists');
   assert.equal(await page.locator('#log .msg.bot strong').last().innerText(), 'What it does');
   assert.equal(await page.locator('#log .msg.bot ol li').count() >= 2, true, 'numbered list rendered');
   assert.equal(await page.locator('#log img').count(), 0, 'HTML in answers is shown as text');
   assert.equal(await page.evaluate(() => window.__xss), undefined);
-  assert.equal(await page.locator('#lenses').isVisible(), false, 'no dev tools in user mode');
-
-  // 2. Dev mode is locked until the developer enters the team token.
-  assert.equal(await page.locator('#modes').isVisible(), true);
-  await page.locator('#mode-dev').click();
-  assert.match((await W(page).log()).at(-1), /developer token/);
-  assert.equal(await page.locator('#settings').isVisible(), true);
-  assert.equal(await page.locator('#key').isVisible(), false, 'no API key field when a server holds the key');
-  await page.locator('#devtoken').fill('team-secret');
-  await page.locator('#save').click();
-  await page.waitForFunction(() => document.querySelector('explain-widget').shadowRoot.getElementById('modes').hidden === false);
-  await page.locator('#mode-dev').click();
-  assert.equal(await page.locator('#mode-dev').getAttribute('aria-pressed'), 'true');
-  assert.equal(await page.locator('#lenses').isVisible(), true);
 
   // 3. Pick the Subscribe button: enters lens selection without auto-explaining; Explain lens sends the chain.
   const before = calls.length;
   await page.locator('#pick').click();
   await page.locator('#sub').click();
-  assert.equal(calls.length, before, 'picking in Dev mode waits for explicit lens selection');
+  assert.equal(calls.length, before, 'picking waits for explicit lens selection');
   assert.match(await page.locator('#target').innerText(), /Subscribe/);
   await page.locator('#lenses button[data-lens="explain"]').click();
   await page.locator('#send').click(); // question lenses only fill the message box; sending is explicit
@@ -92,10 +92,10 @@ try {
   assert.match(calls.at(-1).system, /Hunt for REAL bugs/);
   assert.match(calls.at(-1).messages.at(-1).content, /Find bugs in this <button> "Subscribe"/);
 
-  // 5. Dev mode and history survive navigation.
+  // 5. Access and history survive navigation.
   await page.goto(url + 'about.html');
   await page.waitForSelector('#log .msg');
-  assert.equal(await page.locator('#mode-dev').getAttribute('aria-pressed'), 'true');
+  await page.locator('#lenses').waitFor({ state: 'visible' });
   assert.ok((await W(page).log()).some((m) => m.includes('Sources:')), 'sources restored');
 
   // 6. A wrong token is refused by the server, and the error is shown.
@@ -105,10 +105,13 @@ try {
   await page.reload();
   await page.waitForSelector('#log .msg');
   assert.ok((await W(page).log()).some((m) => m.includes('Sources:')), 'history survives a second page load too');
+  await page.locator('#lenses').waitFor({ state: 'hidden' });
+  assert.match(await page.locator('#readiness').innerText(), /Locked/, 'the server refused the token, so the widget is locked');
+  const beforeWrong = calls.length;
   await page.locator('#input').fill('how does the cart work?');
   await page.locator('#input').press('Enter');
-  await page.waitForFunction(() => document.querySelector('explain-widget').shadowRoot.querySelector('.msg.err'));
-  assert.match((await W(page).log()).at(-1), /developer token|Developer mode/);
+  await page.waitForFunction(() => /developer token/.test(document.querySelector('explain-widget').shadowRoot.querySelector('#log .msg:last-child')?.textContent || ''));
+  assert.equal(calls.length, beforeWrong, 'no model call with a refused token');
 
   // 7. A token stored in plain localStorage by an older version is moved out on load.
   {
@@ -133,7 +136,7 @@ try {
   }
 
   assert.deepEqual(errors, []);
-  console.log('e2e dev mode: all 8 scenarios passed');
+  console.log('e2e developer access: all 8 scenarios passed');
 } finally {
   await browser.close();
   server.close();

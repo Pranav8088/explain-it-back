@@ -10,9 +10,8 @@ import { timingSafeEqual, createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ask, classifyLLMError } from '../src/llm.js';
-import { retrieveForDev, retrieveForUser, overviewContext } from '../src/retrieve.js';
-import { LENSES, devSystemPrompt, overviewSystemPrompt, userSystemPrompt } from '../src/prompts.js';
-import { QUIZ_RULES } from '../src/quiz.js';
+import { retrieveForDev, overviewContext } from '../src/retrieve.js';
+import { LENSES, devSystemPrompt, overviewSystemPrompt } from '../src/prompts.js';
 import { redact, redactPrompt } from '../src/redact.js';
 import { checkCitations } from '../src/citations.js';
 import { KnowledgeEngine, contextProfile, hasKnowledge, openKnowledge } from '../src/knowledge/index.js';
@@ -50,7 +49,7 @@ const REPORTS = new Set(['status', 'missing', 'uncertain', 'unindexed', 'unexpla
 const httpError = (status, message) => Object.assign(new Error(message), { status });
 const own = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
 
-// ---------- developer "open" mode: only for requests that are provably local ----------
+// ---------- "open" access: only for requests that are provably local ----------
 // DNS rebinding lets a web page reach 127.0.0.1 under its own host name, so the socket address alone proves
 // nothing. Every part of the request must say "this machine", and nothing is resolved through DNS.
 const PROXY_HEADERS = ['forwarded', 'x-forwarded-for', 'x-forwarded-host', 'x-real-ip'];
@@ -191,8 +190,8 @@ function cleanPage(p) {
  * @param {object} o
  * @param {object} [o.index]        a loaded index, or
  * @param {string} [o.indexPath]    path to .explain/index.json (reloaded automatically when it changes)
- * @param {'token'|'open'|'off'} [o.dev]  developer mode: needs a token (default if devToken is set), open to anyone (local use only), or off
- * @param {string} [o.devToken]     secret developers enter in the widget to unlock developer mode
+ * @param {'token'|'open'|'off'} [o.dev]  access: needs a token (default if devToken is set), open to anyone (local use only), or off
+ * @param {string} [o.devToken]     secret developers enter in the widget to get access
  * @param {string} [o.basePath]     URL prefix, default /explain
  * @param {string} [o.cors]         allowed browser origin when the widget runs on another domain
  * @param {object} [o.llm]          {provider, apiKey, model, baseUrl}; defaults to llmFromEnv()
@@ -261,7 +260,7 @@ export function createExplainHandler(o = {}) {
     }
     return req.socket?.remoteAddress || 'unknown';
   };
-  /** Is this request allowed into developer mode? Wrong tokens are counted, so tokens cannot be guessed. */
+  /** Is this request allowed in? Wrong tokens are counted, so tokens cannot be guessed. */
   const checkDev = (req, key) => {
     if (dev === 'open') return isLocalRequest(req);
     const token = req.headers['x-explain-dev-token'];
@@ -272,10 +271,10 @@ export function createExplainHandler(o = {}) {
     return false;
   };
   const devRefusal = () => (dev === 'off'
-    ? 'Developer mode is turned off on this server.'
+    ? 'Developer access is turned off on this server (start it with --dev open on localhost, or set a developer token).'
     : dev === 'open'
-      ? 'Developer mode on this server only answers requests from this computer, addressed to localhost (no proxies, no other sites).'
-      : 'Developer mode needs a valid developer token (enter it in the widget Settings).');
+      ? 'This server only answers requests from this computer, addressed to localhost (no proxies, no other sites).'
+      : 'This server needs a valid developer token (enter it in the widget Settings).');
   // Every model call goes through here, so a custom askFn (gateway, test double) also only ever sees redacted text.
   // One caller per request: if the browser goes away, its model call is cancelled instead of running (and billing)
   // to the end for nobody.
@@ -336,15 +335,15 @@ export function createExplainHandler(o = {}) {
       if (route === 'config') {
         const devUnlocked = checkDev(req, key);
         let ix = null;
-        try { ix = getIndex(); } catch { /* no index yet: the widget still works in user mode */ }
+        try { ix = getIndex(); } catch { /* no index yet: readiness reports it */ }
         const eng = getEngine();
         const aiReadiness = providerReadiness(llm, { problem: aiProblem, liveCheck: lastLiveCheck, customAsk: Boolean(o.askFn && !llm) });
         if (!devUnlocked) delete aiReadiness.baseUrl;
         send(res, 200, {
           name: ix?.name ?? null,
           ai: !!askFn,
-          modes: { user: true, dev },
-          devUnlocked,
+          access: dev,
+          unlocked: devUnlocked,
           knowledge: !!eng,
           lenses: Object.fromEntries(Object.entries(LENSES).map(([k, v]) => [k, v.label])),
           readiness: {
@@ -369,13 +368,12 @@ export function createExplainHandler(o = {}) {
       }
 
       const body = await readBody(req);
-      // overview, feedback and knowledge reports are developer-only, whatever the body says.
-      const mode = route === 'overview' || KNOWLEDGE_ROUTES.has(route) ? 'dev' : body.mode === 'dev' ? 'dev' : 'user';
-      if (mode === 'dev' && !checkDev(req, key)) { send(res, 403, { error: devRefusal() }, corsHeaders); return true; }
+      // Every route past this point reads the repository, so every one needs developer access.
+      if (!checkDev(req, key)) { send(res, 403, { error: devRefusal() }, corsHeaders); return true; }
       const ix = getIndex();
       const page = cleanPage(body.page);
 
-      // Developer-only: confirm/reject an answer (promotion to verified knowledge), and deterministic gap reports.
+      // Confirm/reject an answer (promotion to verified knowledge), and deterministic gap reports.
       if (KNOWLEDGE_ROUTES.has(route)) {
         const kg = getEngine();
         if (!kg) throw httpError(404, 'This server has no knowledge graph. Run: explain index');
@@ -422,7 +420,7 @@ export function createExplainHandler(o = {}) {
       // Retrieval follows what the conversation is about, not just the last reply (e.g. a quiz answer).
       const question = str(body.focus, 1000) || messages.filter((m) => m.role === 'user').at(-1).content;
 
-      const kg = mode === 'dev' && ENGINE_LENSES.has(lens) ? getEngine() : null;
+      const kg = ENGINE_LENSES.has(lens) ? getEngine() : null;
       if (kg) {
         const r = await kg.answer({
           question, messages, element, pageUrl: page?.url, lens, askFn: callModel, profile, model: llm?.model,
@@ -431,30 +429,18 @@ export function createExplainHandler(o = {}) {
         });
         // One status vocabulary everywhere: valid | outside_evidence | invalid.
         const citations = (r.evidence.citations?.list || []).map((c) => ({ ref: c.text, status: c.status, reason: c.reason }));
-        send(res, 200, { text: r.text, sources: r.sources, mode, lens, answerId: r.answerId, evidence: r.evidence, citations }, corsHeaders);
+        send(res, 200, { text: r.text, sources: r.sources, lens, answerId: r.answerId, evidence: r.evidence, citations }, corsHeaders);
         return true;
       }
 
-      let system;
-      let sources = [];
-      let shown = null;
-      if (mode === 'dev') {
-        if (!ix) throw httpError(503, 'No code index. Run: explain index');
-        if (!ix.includeSource) throw httpError(400, 'This index was built with --no-source, so it can only answer user-mode questions.');
-        const r = retrieveForDev(ix, { question, element, pageUrl: page?.url, signals: lens === 'bugs' });
-        system = devSystemPrompt({ context: r.context, page, lens });
-        sources = r.sources;
-        shown = r.shown;
-      } else {
-        const r = ix ? retrieveForUser(ix, { question, element }) : { context: '' };
-        system = userSystemPrompt({ context: r.context, page }) + (body.lens === 'quiz' ? `\n\n${QUIZ_RULES}` : '');
-      }
-      const text = await callModel({ system, messages, maxTokens: mode === 'dev' ? 1800 : 800 });
-      if (!shown) { send(res, 200, { text, sources, mode, lens: mode === 'dev' ? lens : undefined }, corsHeaders); return true; }
+      if (!ix) throw httpError(503, 'No code index. Run: explain index');
+      const r = retrieveForDev(ix, { question, element, pageUrl: page?.url, signals: lens === 'bugs' });
+      const { sources, shown } = r;
+      const text = await callModel({ system: devSystemPrompt({ context: r.context, page, lens }), messages, maxTokens: 1800 });
       // Developer answers cite code: every path:line is checked against the index, never taken on trust.
       const checked = checkCitations(ix, shown, text);
       const citations = checked.list.map((c) => ({ ref: c.text, file: c.file, line: c.line, status: c.status, reason: c.reason }));
-      send(res, 200, { text, sources, mode, lens, citations, evidence: { citations: checked } }, corsHeaders);
+      send(res, 200, { text, sources, lens, citations, evidence: { citations: checked } }, corsHeaders);
       return true;
     } catch (e) {
       // Expected failures carry a status and a message meant for the user. Anything else is a bug in this server:

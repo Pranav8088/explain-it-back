@@ -17,7 +17,7 @@ try {
   page.on('pageerror', (e) => errors.push(e.message));
   await page.goto(url);
   await page.locator('#fab').click();
-  await page.locator('#mode-dev').click();
+  await page.locator('#lenses').waitFor({ state: 'visible' });
   await page.locator('#pick').click();
   await page.locator('#sub').click();
 

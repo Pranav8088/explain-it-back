@@ -92,7 +92,7 @@ export function mergeGraph(index, graph, { readLines = () => null } = {}) {
       doc: '',
       source: 'graphify',
       ...(n.community != null ? { community: n.community } : {}),
-      ...(index.includeSource && lines ? { body: lines.slice(line - 1, Math.max(line, end)).join('\n') } : {}),
+      ...(lines ? { body: lines.slice(line - 1, Math.max(line, end)).join('\n') } : {}),
     };
     index.symbols.push(sym);
     list.push(sym);

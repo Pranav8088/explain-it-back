@@ -29,7 +29,7 @@ function watchProcess() {
 async function withHandler(opts, fn) {
   const calls = [];
   const askFn = opts.askFn || (async ({ system, messages }) => { calls.push({ system, messages }); return `answer to: ${messages.at(-1).content}`; });
-  const handler = createExplainHandler({ index, askFn, perMinute: 0, onError: () => {}, ...opts });
+  const handler = createExplainHandler({ index, askFn, dev: 'open', perMinute: 0, onError: () => {}, ...opts });
   const server = http.createServer(async (req, res) => { if (await handler(req, res)) return; res.writeHead(418).end('host app'); });
   await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
   const port = server.address().port;
@@ -138,12 +138,13 @@ test('open mode: DNS rebinding (foreign Host) cannot reach source code', () =>
     assert.equal(noHost.status, 403);
     // The page config tells the widget the truth.
     const cfg = (host) => request(port, { path: '/explain/config', headers: { host } }).then((r) => JSON.parse(r.text));
-    assert.equal((await cfg('attacker.example')).devUnlocked, false);
-    assert.equal((await cfg('localhost')).devUnlocked, true);
-    // User mode still works for any host: it only ever sees help docs.
-    const user = await request(port, { method: 'POST', path: '/explain/ask', headers: { ...JSON_HEADERS, host: 'attacker.example' }, body: question() });
-    assert.equal(user.status, 200);
-    assert.doesNotMatch(calls.at(-1).system, /<code |createSubscription/);
+    assert.equal((await cfg('attacker.example')).unlocked, false);
+    assert.equal((await cfg('localhost')).unlocked, true);
+    // There is no anonymous tier any more: a foreign host gets nothing, and the model is never called for it.
+    const before = calls.length;
+    const foreign = await request(port, { method: 'POST', path: '/explain/ask', headers: { ...JSON_HEADERS, host: 'attacker.example' }, body: question() });
+    assert.equal(foreign.status, 403);
+    assert.equal(calls.length, before);
   }));
 
 test('open mode: foreign or opaque Origins and proxied requests are refused', () =>
@@ -175,15 +176,15 @@ test('isLocalRequest: only a loopback socket counts, whatever the headers claim'
 test('wrong developer tokens are rate limited, on /config too', () =>
   withHandler({ dev: 'token', devToken: 'right-token', authFailuresPerMinute: 3, trustProxy: true }, async ({ port }) => {
     const cfg = (token, client = '198.51.100.1') => request(port, { path: '/explain/config', headers: { 'x-explain-dev-token': token, 'x-forwarded-for': client } });
-    for (let i = 0; i < 3; i++) assert.equal(JSON.parse((await cfg(`guess-${i}`)).text).devUnlocked, false);
+    for (let i = 0; i < 3; i++) assert.equal(JSON.parse((await cfg(`guess-${i}`)).text).unlocked, false);
     assert.equal((await cfg('guess-4')).status, 429, 'the 4th wrong token in a minute is refused');
     assert.equal((await cfg('right-token')).status, 429, 'even a right guess is refused while locked out');
-    assert.equal(JSON.parse((await cfg('right-token', '198.51.100.2')).text).devUnlocked, true, 'other clients are not affected');
+    assert.equal(JSON.parse((await cfg('right-token', '198.51.100.2')).text).unlocked, true, 'other clients are not affected');
   }));
 
 test('rate limiter: flooding it with new clients never resets an active one', () =>
-  withHandler({ perMinute: 2, trustProxy: true, maxTrackedClients: 20 }, async ({ port }) => {
-    const ask = (client) => request(port, { method: 'POST', path: '/explain/ask', headers: { ...JSON_HEADERS, 'x-forwarded-for': client }, body: question() });
+  withHandler({ dev: 'token', devToken: 'right-token', perMinute: 2, trustProxy: true, maxTrackedClients: 20 }, async ({ port }) => {
+    const ask = (client) => request(port, { method: 'POST', path: '/explain/ask', headers: { ...JSON_HEADERS, 'x-explain-dev-token': 'right-token', 'x-forwarded-for': client }, body: question() });
     assert.equal((await ask('10.0.0.1')).status, 200);
     assert.equal((await ask('10.0.0.1')).status, 200);
     for (let i = 2; i <= 20; i++) assert.equal((await ask(`10.0.1.${i}`)).status, 200);
@@ -192,8 +193,8 @@ test('rate limiter: flooding it with new clients never resets an active one', ()
   }));
 
 test('trustProxy keys on the address the proxy saw (last X-Forwarded-For entry), not a spoofable first entry', () =>
-  withHandler({ perMinute: 1, trustProxy: true }, async ({ port }) => {
-    const ask = (xff) => request(port, { method: 'POST', path: '/explain/ask', headers: { ...JSON_HEADERS, 'x-forwarded-for': xff }, body: question() });
+  withHandler({ dev: 'token', devToken: 'right-token', perMinute: 1, trustProxy: true }, async ({ port }) => {
+    const ask = (xff) => request(port, { method: 'POST', path: '/explain/ask', headers: { ...JSON_HEADERS, 'x-explain-dev-token': 'right-token', 'x-forwarded-for': xff }, body: question() });
     assert.equal((await ask('1.1.1.1, 192.0.2.50')).status, 200);
     assert.equal((await ask('2.2.2.2, 192.0.2.50')).status, 429, 'changing the client-written part does not reset the limit');
     assert.equal((await ask('2.2.2.2, 192.0.2.51')).status, 200, 'a different client behind the same proxy has its own limit');
@@ -209,7 +210,7 @@ test('provider failures are 502; bugs in the server are 500 and logged, not blam
   });
   const logged = [];
   const broken = { ...index, docs: null }; // a corrupt index makes retrieval throw a TypeError
-  const handler = createExplainHandler({ index: broken, askFn: async () => 'x', perMinute: 0, onError: (m, e) => logged.push(e) });
+  const handler = createExplainHandler({ index: broken, askFn: async () => 'x', dev: 'open', perMinute: 0, onError: (m, e) => logged.push(e) });
   const server = http.createServer(async (req, res) => { await handler(req, res); });
   await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
   try {
@@ -225,7 +226,7 @@ test('provider failures are 502; bugs in the server are 500 and logged, not blam
 test('a corrupt index file: config still works, questions get a clear 503', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'eib-sec-'));
   writeFileSync(join(dir, 'index.json'), '{ half written');
-  const handler = createExplainHandler({ indexPath: join(dir, 'index.json'), askFn: async () => 'x', perMinute: 0 });
+  const handler = createExplainHandler({ indexPath: join(dir, 'index.json'), askFn: async () => 'x', dev: 'open', perMinute: 0 });
   const server = http.createServer(async (req, res) => { await handler(req, res); });
   await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
   try {
@@ -262,7 +263,7 @@ test('a client that disconnects mid-answer does not break the server', () => {
 });
 
 test('server.close() lets an in-flight answer finish', async () => {
-  const handler = createExplainHandler({ index, perMinute: 0, askFn: async () => { await new Promise((r) => setTimeout(r, 150)); return 'finished'; } });
+  const handler = createExplainHandler({ index, dev: 'open', perMinute: 0, askFn: async () => { await new Promise((r) => setTimeout(r, 150)); return 'finished'; } });
   const server = http.createServer(async (req, res) => { await handler(req, res); });
   await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
   const inFlight = request(server.address().port, { method: 'POST', path: '/explain/ask', headers: JSON_HEADERS, body: question() });

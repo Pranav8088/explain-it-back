@@ -31,15 +31,13 @@ const HELP = `Get started (in your repo):
 
 Understand a whole codebase:
   explain index [dir]           scan the repo (any language) and write ${DEFAULT_INDEX}
-      --out <path>  --no-source (user-mode help only, no code)  --max-files <n>
-      --help-docs <patterns>    docs end users may see, comma-separated (default: README, docs/help/**, help/**;
-                                or "helpDocs" in explain.config.json). Every other doc is developer-only.
+      --out <path>  --max-files <n>
       --graphify    also build a graphify tree-sitter graph first (pip install graphifyy) and merge it
                     (an existing .graphify/graph.json or graphify-out/graph.json is used automatically;
                      --no-graphify to ignore it, --graph <path> to use a specific one)
   explain serve                 run the assistant the <explain-widget> talks to
       --index <path>  --port <n> (4500)  --host <h> (127.0.0.1)  --static <dir> (also serve your frontend)
-      --dev open|token|off      developer mode (default: open on localhost, else token if set, else off)
+      --dev open|token|off      access (default: open on localhost, else token if set, else off)
       --dev-token <secret>      or EXPLAIN_DEV_TOKEN; developers enter it in the widget
       --cors <origin>           allow a widget on another domain
   explain ask "<question>"      e.g. "how does checkout work?"   --lens what|how|why|design|improve|flow
@@ -203,7 +201,6 @@ async function main() {
       model: { type: 'string' },
       help: { type: 'boolean', short: 'h' },
       out: { type: 'string' },
-      'no-source': { type: 'boolean' },
       'max-files': { type: 'string', default: '5000' },
       index: { type: 'string', default: DEFAULT_INDEX },
       port: { type: 'string', default: '4500' },
@@ -225,7 +222,6 @@ async function main() {
       watch: { type: 'boolean' },
       fresh: { type: 'boolean' },
       answer: { type: 'string' },
-      'help-docs': { type: 'string' },
     },
   });
   // `explain --graph src/app.ts`: the "value" is the file to explain, not a graph.json.
@@ -237,11 +233,9 @@ async function main() {
   const [cmd, arg] = positionals;
   const graphFile = values.graph || undefined; // `explain index --graph <path>`; '' means "print the import graph"
   const graphify = values['no-graphify'] ? false : values.graphify ? true : 'auto';
-  const helpDocs = values['help-docs'] ? values['help-docs'].split(',').map((s) => s.trim()).filter(Boolean) : undefined;
   if (cmd === 'index' && !values.stdin) {
-    const { outPath } = cmdIndex({ dir: arg || '.', out: values.out, noSource: values['no-source'], maxFiles: intOption(values, 'max-files', { min: 1 }), graphify, graph: graphFile, helpDocs });
-    // The knowledge graph holds code too, so a --no-source index gets none.
-    if (values['no-knowledge'] || values['no-source']) return;
+    const { outPath } = cmdIndex({ dir: arg || '.', out: values.out, maxFiles: intOption(values, 'max-files', { min: 1 }), graphify, graph: graphFile });
+    if (values['no-knowledge']) return;
     const kopts = { dir: arg || '.', indexPath: outPath, graph: graphify === false ? false : graphFile ?? null };
     if (values.watch) { cmdKnowledgeWatch(kopts); return; }
     await cmdKnowledgeBuild({ ...kopts, full: !!values.full });

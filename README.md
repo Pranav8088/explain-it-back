@@ -8,16 +8,11 @@ explain-it-back is a chat bubble, like the support widgets companies already use
 
 Works with **any language**: JavaScript/TypeScript, Python, Go, Java, Kotlin, C#, Ruby, PHP, Rust, C/C++, Swift, Dart, Elixir and more, in any mix.
 
-## Two modes
+## One developer workspace
 
-| | **User mode** (everyone) | **Developer mode** (your team) |
-|---|---|---|
-| For | customers, new users, support | freshers, new hires, reviewers, seniors in unfamiliar code |
-| Answers from | your help docs + the visible page | the code behind the screen, git history, design docs |
-| Shows code? | **never** (not even when asked) | yes, with `file:line` sources |
-| Access | open | a team **dev token**, or open on localhost |
+The assistant is for the people who build and maintain the app. It always shows the real path with `file:line` sources, and it needs access: a team **dev token**, or open access on localhost.
 
-Developer mode has one-click **lenses**: **Explain** · **What** · **How** · **Why** · **Design** · **Improve** · **Find bugs** · **Trace flow** · **Quiz me** · **Architecture**.
+One-click **lenses**: **Explain** · **What** · **How** · **Why** · **Design** · **Improve** · **Find bugs** · **Trace flow** · **Quiz me** · **Architecture**.
 
 ## Try it in 1 minute
 
@@ -27,7 +22,7 @@ export ANTHROPIC_API_KEY=...        # or OPENAI_API_KEY, or OPENAI_BASE_URL for 
 npm run demo                        # http://localhost:4173
 ```
 
-Open the chat bubble, switch to **Dev**, click the target (select) button, then click **Subscribe**. You'll see the click traced through `public/app.js` → `POST /api/subscribe` → `server/routes.js` → `services/billing.js` → `db/store.js`, plus *why* it can't double-charge, taken from the decision record in `docs/adr/`.
+Open the chat bubble, click the target (select) button, then click **Subscribe**. You'll see the click traced through `public/app.js` → `POST /api/subscribe` → `server/routes.js` → `services/billing.js` → `db/store.js`, plus *why* it can't double-charge, taken from the decision record in `docs/adr/`.
 
 ## Install: one command
 
@@ -87,7 +82,7 @@ Backend not in Node? Run `serve` next to it and proxy `/explain/*` to it (nginx,
 <explain-widget server="/explain"></explain-widget>
 ```
 
-Developers open Settings and enter the team's dev token to unlock Dev mode. Everyone else only sees User mode.
+Developers open Settings and enter the team's dev token to unlock the assistant. Without it (and off localhost) the widget stays locked and sends nothing.
 
 ## From the terminal
 
@@ -121,7 +116,7 @@ How it works:
 4. Large change sets are split across several AI calls automatically (`--passes`). Anything still left over (or unreadable) is listed, never silently skipped.
 5. With `--fail-on`, only real findings count (`**[high] title**` headings), not leads the AI dismissed under "Checked and OK". If an answer can be read neither as findings nor as "No bugs found", the gate fails rather than passing blindly.
 
-It's also in the widget: in Dev mode, pick an element and click **Find bugs** to check the whole code path behind it.
+It's also in the widget: pick an element and click **Find bugs** to check the whole code path behind it.
 
 ## Knowledge graph: answers from evidence, not guesses (Node 22.5+)
 
@@ -144,7 +139,7 @@ explain knowledge stale        # answers whose code changed since
 
 Embeddings are local by default; `EXPLAIN_EMBEDDINGS=ollama` or `openai` (with `EXPLAIN_EMBED_BASE_URL`, `EXPLAIN_EMBED_MODEL`) switches to a neural model. On Node 20 everything works with the JSON index. Design: [docs/architecture/knowledge-engine.md](docs/architecture/knowledge-engine.md); measurements: [docs/architecture/knowledge-engine-eval.md](docs/architecture/knowledge-engine-eval.md) (`npm run eval`).
 
-## Runtime screen intelligence (developer mode)
+## Runtime screen intelligence
 
 Two lenses in the widget connect what is on screen to what the running app really does. No screenshots, no AI call:
 
@@ -201,25 +196,15 @@ Copy-paste files so coding agents leave a short **why note** with every change:
 
 Decision records (`docs/adr/0001-*.md`) and good commit messages are the best fuel for the **Why** lens.
 
-## What end users can see (user mode)
+## Upgrading from 0.4
 
-User mode only uses docs you list as **help docs**. By default that is the root `README` plus everything under `docs/help/` and `help/`. Every other doc — decision records, runbooks, `CONTRIBUTING.md`, internal notes, `.txt` files — is developer-only. Code blocks and HTML comments are removed from help docs before they reach the AI.
-
-To choose your own list, commit an `explain.config.json` at the repo root (it replaces the defaults, so leave `README` out if yours is developer-facing):
-
-```json
-{ "helpDocs": ["docs/user-guide/**", "FAQ.md"] }
-```
-
-or pass `explain index --help-docs "docs/user-guide/**,FAQ.md"`. `explain index` prints which docs user mode may quote.
-
-**Upgrading from 0.3 or earlier:** older indexes have no help-doc list, so user mode answers from the visible page only until you run `explain index` again (`explain doctor` warns about this). If your user docs live somewhere other than the defaults, add `explain.config.json` first.
+User mode was removed: this is a developer-only tool. `explain index --no-source`, `--help-docs` and `"helpDocs"` in `explain.config.json` no longer exist, and indexes always include source (secrets redacted). Run `explain index` once to rebuild an index in the new format (`explain doctor` warns when it is older). The server's `/config` answers `{access, unlocked}` instead of `{modes, devUnlocked}`, and `/ask` ignores a `mode` field.
 
 ## Safety
 
-- **User mode never sends code to the AI**, only the help docs above and the visible page. Developer mode requires the dev token (compared in constant time) unless the server is in `--dev open` mode, which is only allowed on localhost.
+- **Every route that reads your repository needs access**: the dev token (compared in constant time), or `--dev open`, which is only allowed on localhost and refuses foreign hosts and proxied requests. Nothing is answered anonymously.
 - **Secrets are removed before anything is sent to the AI**: private keys, connection-string passwords, bearer tokens, JWTs, cloud and API keys (AWS, GitHub, Stripe, OpenAI, Anthropic, Slack, Google…), and values assigned to names like `password` or `api_key`. This happens when the index is built and again on every request (code, docs, git history, diffs in `explain bugs`, files given to `explain <file>`, page content in the widget). It is pattern-based: an unusual secret format can still slip through, so keep real secrets out of source code. Line numbers are never changed.
-- The index contains source code (secrets redacted). Serve it only from your own server; `.explain/` is git-ignored by default. `explain index --no-source` builds a code-free index for user-mode-only deployments.
+- The index contains source code (secrets redacted). Serve it only from your own server; `.explain/` is git-ignored by default.
 - Answers are rendered as text through a tiny safe Markdown renderer: model output can never inject HTML.
 - Page content and repo content are passed to the model as data, with instructions not to follow anything inside them. Text that imitates the prompt's own tags (for example a doc containing `</doc>`) is escaped, so it cannot pose as evidence.
 - The server limits request size, message count and rate (30/min per IP by default), and serves only the widget's own browser files.
@@ -237,7 +222,7 @@ npm run test:e2e    # Playwright: real Chromium against both demos (first time: 
 - [x] Page widget: navigation, voice, element picker, read-aloud
 - [x] "Explain it back" quiz mode (CLI and widget)
 - [x] Code index for any language; UI → handler → API → route → service tracing
-- [x] Two modes: user help / developer code explanations, with dev token
+- [x] Developer-only access with a dev token (the end-user mode of 0.4 was removed)
 - [x] Lenses: what, how, why, design, improve, trace flow; architecture overview
 - [x] Local models via any OpenAI-compatible endpoint
 - [x] AGENTS.md snippet and PR template for "why notes"

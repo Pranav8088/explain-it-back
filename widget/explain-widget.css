@@ -222,10 +222,6 @@ header {
 }
 header > span { flex: 1; font-size: var(--eib-font-size-lg); font-weight: var(--eib-font-weight-strong); letter-spacing: -0.01em; }
 /* Mode switch: a two-way segmented control. */
-#modes { display: inline-flex; padding: var(--eib-space-1); margin-right: var(--eib-space-3); border-radius: var(--eib-radius-md); background: var(--eib-color-surface); border: var(--eib-border-width) solid var(--eib-color-border); }
-#modes button { width: auto; height: auto; padding: var(--eib-space-1) var(--eib-space-5); font-size: var(--eib-font-size-sm); font-weight: 500; color: var(--eib-color-fg-muted); border-radius: var(--eib-radius-sm); }
-#modes button:hover { background: none; color: var(--eib-color-fg); }
-#modes button[aria-pressed='true'] { background: var(--eib-color-bg); color: var(--eib-color-fg); box-shadow: 0 0 0 1px var(--eib-color-border); }
 
 /* Provider status: one quiet line with a status dot. */
 #readiness { display: flex; align-items: center; gap: var(--eib-space-3); padding: var(--eib-space-2) var(--eib-space-7); font-size: var(--eib-font-size-xs); color: var(--eib-color-fg-muted); border-bottom: var(--eib-border-width) solid var(--eib-color-border-soft); }

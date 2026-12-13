@@ -153,7 +153,7 @@ test('provider settings that cannot work are named (P16)', () => {
 
 const index = buildIndex(SHOP, { git: false });
 async function serve(opts, fn) {
-  const handler = createExplainHandler({ index, perMinute: 0, knowledge: false, onError: () => {}, ...opts });
+  const handler = createExplainHandler({ index, dev: 'open', perMinute: 0, knowledge: false, onError: () => {}, ...opts });
   const server = http.createServer(async (req, res) => { await handler(req, res); });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
   const url = `http://127.0.0.1:${server.address().port}/explain`;

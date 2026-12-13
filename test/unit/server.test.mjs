@@ -6,7 +6,7 @@ import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { buildIndex } from '../../src/indexer/build.js';
-import { locateElement, retrieveForDev, retrieveForUser, search } from '../../src/retrieve.js';
+import { locateElement, retrieveForDev, search } from '../../src/retrieve.js';
 import { createExplainHandler } from '../../server/explain-server.js';
 
 const SHOP = join(import.meta.dirname, '../../demo/shop');
@@ -39,16 +39,10 @@ test('retrieveForDev works from a plain question, and in other languages', () =>
   assert.equal(search(index, 'zzqxjv-qqvxzz').length, 0);
 });
 
-test('retrieveForUser returns help docs only: no code, no internals', () => {
-  const r = retrieveForUser(index, { question: 'how do I subscribe?' });
-  assert.match(r.context, /Help for users/);
-  assert.doesNotMatch(r.context, /<code|createSubscription|idempotency/);
-});
-
 async function withServer(opts, fn) {
   const calls = [];
   const askFn = async ({ system, messages }) => { calls.push({ system, messages }); return '**Answer** from fake model'; };
-  const handler = createExplainHandler({ index, askFn, ...opts });
+  const handler = createExplainHandler({ index, askFn, dev: 'open', ...opts });
   const server = http.createServer(async (req, res) => { if (!(await handler(req, res))) res.writeHead(418).end(); });
   await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
   const base = `http://127.0.0.1:${server.address().port}`;
@@ -58,18 +52,7 @@ async function withServer(opts, fn) {
 
 const ask = (extra) => ({ messages: [{ role: 'user', content: 'how does this work?' }], ...extra });
 
-test('server: user mode answers from help docs and never sends code to the model', () =>
-  withServer({ dev: 'token', devToken: 's3cret' }, async ({ post, calls }) => {
-    const res = await post('/explain/ask', ask({ mode: 'user', element: SUBSCRIBE, page: { url: 'http://x/', title: 'Shop' } }));
-    assert.equal(res.status, 200);
-    const data = await res.json();
-    assert.equal(data.text, '**Answer** from fake model');
-    assert.deepEqual(data.sources, []);
-    assert.match(calls[0].system, /Never reveal source code/);
-    assert.doesNotMatch(calls[0].system, /<code |createSubscription/);
-  }));
-
-test('server: dev mode needs the token; with it the model gets the code chain and the lens', () =>
+test('server: access needs the token; with it the model gets the code chain and the lens', () =>
   withServer({ dev: 'token', devToken: 's3cret' }, async ({ base, post, calls }) => {
     assert.equal((await post('/explain/ask', ask({ mode: 'dev' }))).status, 403);
     assert.equal((await post('/explain/ask', ask({ mode: 'dev' }), { 'x-explain-dev-token': 'wrong' })).status, 403);
@@ -80,7 +63,8 @@ test('server: dev mode needs the token; with it the model gets the code chain an
     assert.match(calls[0].system, /Recorded reasons/);
     assert.match(calls[0].system, /createSubscription/);
     const cfg = await (await fetch(`${base}/explain/config`, { headers: { 'x-explain-dev-token': 's3cret' } })).json();
-    assert.deepEqual([cfg.modes.dev, cfg.devUnlocked, cfg.ai], ['token', true, true]);
+    assert.deepEqual([cfg.access, cfg.unlocked, cfg.ai], ['token', true, true]);
+    assert.equal('modes' in cfg, false, 'there is no user/dev mode any more');
     assert.ok(cfg.lenses.why);
   }));
 
@@ -121,12 +105,12 @@ test('server: rate limit, no AI configured, dev off, AI failure', async () => {
   assert.equal(r.status, 503);
   assert.match((await r.json()).error, /no AI provider/);
   server.close();
-  await withServer({}, async ({ post }) => {
-    const res = await post('/explain/ask', ask({ mode: 'dev' }));
+  await withServer({ dev: 'off' }, async ({ post }) => {
+    const res = await post('/explain/ask', ask());
     assert.equal(res.status, 403);
     assert.match((await res.json()).error, /turned off/);
   });
-  await withServer({ askFn: async () => { throw new Error('upstream 500'); } }, async ({ post }) => {
+  await withServer({ dev: 'open', askFn: async () => { throw new Error('upstream 500'); } }, async ({ post }) => {
     const res = await post('/explain/ask', ask());
     assert.equal(res.status, 502);
     assert.match((await res.json()).error, /upstream 500/);
@@ -157,7 +141,4 @@ test('server: the bugs lens gets the bug-hunting rules and static signals for th
     assert.equal(res.status, 200);
     assert.match(calls[0].system, /Hunt for REAL bugs/);
     assert.match(calls[0].system, /createSubscription/);
-    const cfg = await post('/explain/ask', ask({ mode: 'user', lens: 'bugs' }));
-    assert.equal(cfg.status, 200);
-    assert.doesNotMatch(calls[1].system, /Hunt for REAL bugs|<code /, 'user mode never gets code, even with the bugs lens');
   }));

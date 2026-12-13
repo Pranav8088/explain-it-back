@@ -68,15 +68,14 @@ test('knowledge and feedback routes refuse non-local requests in open mode (DNS 
   } finally { server.close(); }
 });
 
-test('with a token server, feedback needs the token; user mode never touches the engine', { skip }, async () => {
+test('with a token server, every route needs the token and the model is never called without it', { skip }, async () => {
   const calls = [];
   const { server, url } = await startDemo({ port: 0, devToken: 'team-secret', askFn: async ({ system }) => { calls.push(system); return 'ok'; } });
   try {
     assert.equal((await post(url, 'feedback', { answerId: 1, verdict: 'confirm' })).status, 403);
-    const u = await post(url, 'ask', { mode: 'user', messages: [{ role: 'user', content: 'how do I subscribe?' }] });
-    assert.equal(u.status, 200);
-    assert.equal(u.body.answerId, undefined);
-    assert.doesNotMatch(calls[0], /<evidence_package|createSubscription/);
+    const u = await post(url, 'ask', { messages: [{ role: 'user', content: 'how do I subscribe?' }] });
+    assert.equal(u.status, 403);
+    assert.equal(calls.length, 0, 'an unauthenticated question never reaches the model');
   } finally { server.close(); }
 });
 

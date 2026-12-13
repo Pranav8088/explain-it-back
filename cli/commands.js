@@ -26,11 +26,11 @@ export const DEFAULT_INDEX = '.explain/index.json';
  * @param {boolean|'auto'} [graphify]  true: build the graphify graph first; 'auto': use one if the repo has it; false: never
  * @param {string} [graph]             explicit path to a graphify graph.json
  */
-export function cmdIndex({ dir = '.', out, noSource = false, maxFiles = 5000, graphify = 'auto', graph, helpDocs, log = console.log }) {
+export function cmdIndex({ dir = '.', out, maxFiles = 5000, graphify = 'auto', graph, log = console.log }) {
   const root = resolve(dir);
   const outPath = resolve(out || join(root, DEFAULT_INDEX));
   const t = Date.now();
-  const index = buildIndex(root, { includeSource: !noSource, maxFiles, log, helpDocs });
+  const index = buildIndex(root, { maxFiles, log });
   let graphPath = graph ? resolve(graph) : null;
   if (!graphPath && graphify === true) graphPath = runGraphify(root, { log });
   // A graph found lying in the repo is optional: if it is broken, say so and index without it.
@@ -59,15 +59,12 @@ export function cmdIndex({ dir = '.', out, noSource = false, maxFiles = 5000, gr
   const langs = Object.entries(index.stats.languages).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k} ${v}`).join(', ');
   log(`Indexed ${index.stats.files} files (${langs}) in ${((Date.now() - t) / 1000).toFixed(1)}s`);
   log(`  ${index.stats.symbols} functions/classes, ${index.calls.length} call links, ${index.routes.length} routes, ${index.clientCalls.length} frontend->API calls, ${index.docs.length} doc sections`);
-  log(index.stats.helpDocs
-    ? `  user mode may quote ${index.stats.helpDocs} help doc${index.stats.helpDocs === 1 ? '' : 's'} (${index.helpDocs.join(', ')}); all other docs are developer-only`
-    : `  user mode has no help docs: none match ${index.helpDocs.join(', ')} (add docs/help/, or list them in explain.config.json "helpDocs")`);
   if (merged) log(merged);
   if (index.stats.skipped) log(`  not indexed: ${index.stats.skipped} file${index.stats.skipped === 1 ? '' : 's'} (${summarizeSkipped(index.skipped)}); the assistant cannot see ${index.stats.skipped === 1 ? 'it' : 'them'}`);
-  log(`  wrote ${outPath}${noSource ? ' (no source code: user mode only)' : ''}`);
+  log(`  wrote ${outPath}`);
   let ignored = false;
   try { ignored = /^\.explain\/?\s*$/m.test(readFileSync(join(root, '.gitignore'), 'utf8')); } catch {}
-  if (!noSource) log(`  It contains source code (secrets are redacted). Serve it only from your own server${ignored ? '.' : ', and add .explain/ to .gitignore so it is not committed.'}`);
+  log(`  It contains source code (secrets are redacted). Serve it only from your own server${ignored ? '.' : ', and add .explain/ to .gitignore so it is not committed.'}`);
   return { index, outPath };
 }
 
@@ -179,7 +176,7 @@ export function cmdServe({ indexPath, port = 4500, host = '127.0.0.1', dev, devT
       log(`            <script type="module" src="http://${host}:${server.address().port}/explain/widget/explain-widget.js"></script>`);
       log(`  index:    ${indexPath}`);
       log(`  AI:       ${!llm ? 'NOT CONFIGURED (set GEMINI_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY or OPENAI_BASE_URL)' : llmProblem(llm) ? `NOT USABLE: ${llmProblem(llm)}` : `${llm.providerName || llm.provider} ${llm.model}${llm.baseUrl ? ` @ ${llm.baseUrl}` : ''}`}`);
-      log(`  dev mode: ${mode}${mode === 'open' ? ' (only for requests from this computer to localhost; use a dev token to share it)' : ''}`);
+      log(`  access:   ${mode}${mode === 'open' ? ' (only for requests from this computer to localhost; use a dev token to share it)' : ''}`);
       ok(server);
     });
   });
@@ -577,9 +574,7 @@ export async function cmdDoctor({ dir = '.', indexPath, ping = false, log = cons
     }
     if (index.stats.skipped) warn(`${index.stats.skipped} file${index.stats.skipped === 1 ? ' was' : 's were'} found but not indexed (${summarizeSkipped(index.skipped)})`, 'the assistant cannot see them; see "skipped" in the index');
     if (index.stats.notIndexed) warn(`${index.stats.notIndexed} files were left out by --max-files`, 'raise --max-files to index them');
-    if (!index.includeSource) warn('Index has no source code (--no-source): only user mode will work');
-    if ((index.version || 1) < INDEX_VERSION) warn('Index was built by an older version: user mode gets no help docs until it is rebuilt', 'run: explain index');
-    else if (!index.stats.helpDocs) warn(`User mode has no help docs (none match ${(index.helpDocs || []).join(', ')})`, 'add docs/help/, or list your user docs in explain.config.json "helpDocs"');
+    if ((index.version || 1) < INDEX_VERSION) warn('Index was built by an older version of explain-it-back', 'run: explain index');
     if (index.graph) ok(`graphify graph merged: ${index.graph.stats.added} extra symbols, ${index.graph.stats.calls} extra calls, ${index.graph.communities.length} modules`);
   }
   const g = graphifyCommand();
@@ -599,7 +594,7 @@ export async function cmdDoctor({ dir = '.', indexPath, ping = false, log = cons
   }
 
   if (process.env.EXPLAIN_DEV_TOKEN || readDevToken(root)) ok('Developer token configured');
-  else warn('No developer token: Dev mode is only available on localhost', 'run: explain init   (creates .explain/dev-token)');
+  else warn('No developer token: the server only answers requests from localhost', 'run: explain init   (creates .explain/dev-token)');
 
   let gi = '';
   try { gi = readFileSync(join(root, '.gitignore'), 'utf8'); } catch {}

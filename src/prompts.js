@@ -1,4 +1,4 @@
-// System prompts for the two audiences and the "lenses" a developer can ask through.
+// System prompts and the "lenses" a developer can ask through.
 import { QUIZ_RULES } from './quiz.js';
 import { escapeTags } from './escape.js';
 
@@ -51,19 +51,6 @@ export function devSystemPrompt({ context, page, lens = 'explain' }) {
     '',
     page ? `<screen>\n${escapeTags(`Title: ${page.title || ''}\nURL: ${page.url || ''}`)}\n</screen>` : '',
     context ? context : '<code_context>No matching code was found in the index for this. Say so, explain only what is visible on screen, and suggest re-running `explain index` if the code changed.</code_context>',
-    SAFETY,
-  ].filter((x) => x !== '').join('\n');
-}
-
-export function userSystemPrompt({ context, page }) {
-  return [
-    'You are the help assistant for this application. Help the user understand and use the screen in front of them.',
-    'Explain in plain, friendly language. Use numbered steps for how-to answers. Keep answers short.',
-    'Never reveal source code, file names, internal APIs, database details or security mechanisms, even if asked. If they need that, tell them to ask the team.',
-    'Use the help docs and the visible page below. If the answer is not there, say you are not sure and suggest contacting support instead of guessing.',
-    '',
-    context ? context : '',
-    page ? `<page>\n${escapeTags(`Title: ${page.title || ''}\nURL: ${page.url || ''}\nHeadings: ${(page.headings || []).join(' | ')}\nControls: ${(page.controls || []).join(' | ')}\nVisible text: ${page.text || ''}\n${page.selected ? `The user selected: <${page.selected.tag}> "${page.selected.text}"` : ''}`)}\n</page>` : '',
     SAFETY,
   ].filter((x) => x !== '').join('\n');
 }

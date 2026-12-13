@@ -11,7 +11,7 @@ export const PROVENANCE = {
   'unique-symbol': { confidence: 0.65, label: 'inferred', means: 'the only definition with that name in the repository; no import proves it' },
   heuristic: { confidence: 0.4, label: 'inferred', means: 'naming or path convention' },
   'graphify-inferred': { confidence: 0.5, label: 'inferred', means: 'imported from Graphify, tagged INFERRED' },
-  // Runtime evidence (developer mode "Record a click"): what the running app actually did.
+  // Runtime evidence ("Record a click"): what the running app actually did.
   // Recordings come from the browser, so anyone with developer access could forge one. They CORROBORATE a
   // relationship found in the code (added to its provenance list, never replacing it) and never confirm anything
   // on their own: an observation-only link is "inferred".

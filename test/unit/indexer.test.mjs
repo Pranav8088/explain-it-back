@@ -138,12 +138,6 @@ test('buildIndex never stores secrets', () => {
   assert.ok(json.includes('[REDACTED]'));
 });
 
-test('--no-source style index keeps the map but no code bodies', () => {
-  const ix = buildIndex(repo(POLYGLOT), { git: false, includeSource: false });
-  assert.ok(ix.symbols.length > 10);
-  assert.ok(ix.symbols.every((s) => s.body === undefined));
-});
-
 test('routeMatch understands params from every framework and mounted routers', () => {
   assert.equal(routeMatch('/api/users/42', '/api/users/:id'), 2);
   assert.equal(routeMatch('/api/users/42', '/api/users/{id}'), 2);

@@ -1,11 +1,10 @@
 // <explain-widget> — floating assistant that explains the app on screen.
 //
 // With a server (recommended):  <explain-widget server="/explain"></explain-widget>
-//   Two modes. User: product help from your docs, never shows code.
-//   Developer (needs a dev token unless the server is in open mode): explains the code behind
-//   what is on screen — what / how / why / design / improvements / end-to-end flow / quiz.
+//   A developer tool: it needs a developer token unless the server is in local open mode, and then explains the
+//   code behind what is on screen — what / how / why / design / improvements / end-to-end flow / quiz.
 // Without a server: page-only explanations with the user's own key (Settings), or proxy-url="https://.../ask".
-// Other attributes: provider="anthropic|openai"  model="..."  mode="user|dev" (initial mode)
+// Other attributes: provider="anthropic|openai"  model="..."
 import { ask, defaultModel } from '../src/llm.js';
 import { parseIntent, performIntent } from '../src/nav.js';
 import { collectPageContext, buildSystemPrompt } from '../src/context.js';
@@ -18,7 +17,7 @@ const CHAT_KEY = 'explain-it-back:chat';
 // API keys and developer tokens: kept for this browser tab only (sessionStorage) unless the user ticks
 // "Remember on this device". localStorage is readable by any script on the page, forever.
 const SECRETS_KEY = 'explain-it-back:secrets';
-// The user's own prompt library, per mode. Absent = the defaults (STARTERS).
+// The user's own prompt library (one list with a server, one for page-only use). Absent = the defaults (STARTERS).
 const PROMPTS_KEY = 'explain-it-back:prompts';
 const QUIZ_LENGTH = 3;
 const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -173,10 +172,6 @@ class ExplainWidget extends HTMLElement {
       <div id="pick-outline" hidden aria-hidden="true"></div>
       <section id="panel" hidden aria-label="Page assistant" data-state="IDLE">
         <header><span>Explain this page</span>
-          <div id="modes" role="group" aria-label="Mode" hidden>
-            <button id="mode-user" aria-pressed="true" title="Help using the app">User</button>
-            <button id="mode-dev" aria-pressed="false" title="How the code behind this screen works">Dev</button>
-          </div>
           <button id="new-chat" aria-label="New chat" title="New chat: clear this conversation">${ICONS.newChat}</button>
           <button id="gear" aria-label="Settings" aria-expanded="false" aria-controls="settings" title="Settings">${ICONS.settings}</button>
           <button id="close" aria-label="Close" title="Close">${ICONS.close}</button></header>
@@ -185,7 +180,7 @@ class ExplainWidget extends HTMLElement {
           <label data-direct data-baseurl>Base URL <input id="baseurl" placeholder="https://... (for OpenAI-compatible / local)"></label>
           <label data-direct>API key <input id="key" type="password" autocomplete="off" placeholder="stored only in this browser"></label>
           <label data-direct>Model <input id="model" placeholder="default"></label>
-          <label data-server>Developer token <input id="devtoken" type="password" autocomplete="off" placeholder="unlocks Dev mode"></label>
+          <label data-server>Developer token <input id="devtoken" type="password" autocomplete="off" placeholder="unlocks the assistant"></label>
           <label><input id="remember" class="eib-check" type="checkbox"> Remember keys on this device</label>
           <label><input id="speak" class="eib-check" type="checkbox"> Read answers aloud</label>
           <button id="save">Save</button>
@@ -201,7 +196,7 @@ class ExplainWidget extends HTMLElement {
             <button id="composer-lens-clear" type="button" aria-label="Remove lens" title="Remove lens">${ICONS.close}</button>
           </div>
           <div id="prompts" hidden role="region" aria-label="Saved prompts">
-            <div class="prompts-head"><span>Prompts</span><button id="prompt-reset" type="button" title="Put back the default prompts for this mode">Reset to defaults</button></div>
+            <div class="prompts-head"><span>Prompts</span><button id="prompt-reset" type="button" title="Put back the default prompts">Reset to defaults</button></div>
             <ul id="prompt-list"></ul>
             <button id="prompt-add" type="button">${ICONS.plus}<span>Add prompt</span></button>
           </div>
@@ -277,8 +272,6 @@ class ExplainWidget extends HTMLElement {
     $('pick').onclick = () => this.#togglePick();
     $('target-clear').onclick = () => this.#clearSelection();
     $('quiz').onclick = () => (this.quiz ? this.send('stop quiz') : this.send('quiz me'));
-    $('mode-user').onclick = () => this.#setMode('user');
-    $('mode-dev').onclick = () => this.#setMode('dev');
     if (SpeechRec) {
       $('mic').hidden = false;
       $('mic').onclick = () => this.#listen();
@@ -321,7 +314,6 @@ class ExplainWidget extends HTMLElement {
 
     // Restore the conversation so it survives page navigations.
     const saved = this.#load(sessionStorage, CHAT_KEY, { open: false, msgs: [] });
-    this.mode = saved.mode || this.getAttribute('mode') || 'user';
     this.#setQuiz(saved.quiz || null);
     this.msgs = saved.msgs.slice(); // keep them, or the next save would drop the restored history
     saved.msgs.forEach((m) => this.#render(m.who, m.text, m.sources, m.evidence, m.answerId));
@@ -330,7 +322,7 @@ class ExplainWidget extends HTMLElement {
     if (saved.open) this.#toggle(true);
     if (!saved.msgs.length) this.#welcome();
     if (this.server) this.#loadConfig();
-    else this.#applyMode();
+    else this.#applyAccess();
   }
 
   // ---------- state ----------
@@ -360,7 +352,7 @@ class ExplainWidget extends HTMLElement {
   }
   #persist() {
     try {
-      sessionStorage.setItem(CHAT_KEY, JSON.stringify({ open: !this.$('panel').hidden, msgs: this.msgs.slice(-30), quiz: this.quiz, mode: this.mode, lastAnswerId: this.lastAnswerId }));
+      sessionStorage.setItem(CHAT_KEY, JSON.stringify({ open: !this.$('panel').hidden, msgs: this.msgs.slice(-30), quiz: this.quiz, lastAnswerId: this.lastAnswerId }));
     } catch {}
   }
   disconnectedCallback() {
@@ -377,8 +369,8 @@ class ExplainWidget extends HTMLElement {
       else if (this.recorder?.active) state = 'RECORDING';
       else if (this.#pendingCtrl) state = 'AI_REQUEST_PENDING';
       else if (this.quiz) state = 'QUIZ_ACTIVE';
-      else if (this.mode === 'dev' && this.#currentElement()) state = 'LENS_SELECTION';
-      else if (this.mode === 'dev') state = 'DEVELOPER_MODE';
+      else if (this.#dev && this.#currentElement()) state = 'LENS_SELECTION';
+      else if (this.#dev) state = 'DEVELOPER_READY';
       else state = 'CHAT_OPEN';
     }
     panel.dataset.state = state;
@@ -419,12 +411,9 @@ class ExplainWidget extends HTMLElement {
   }
   /** The empty-chat message, with the saved prompts as starters (they fill the message box when clicked). */
   #welcome() {
-    const dev = this.mode === 'dev';
-    this.#say('bot', dev
+    this.#say('bot', this.server
       ? 'Ask about the code behind this screen, or select an element and choose a lens. Lens questions can be edited before sending.'
-      : this.server
-        ? 'Ask how to use this page, or select an element to explain it. Developers can switch to **Dev** for the code behind it.'
-        : 'Ask about this page, or select an element to explain it. Answers need an API key (Settings).');
+      : 'Ask about this page, or select an element to explain it. Answers need an API key (Settings). Without a server the code is not available.');
     const row = document.createElement('div');
     row.className = 'starters';
     row.setAttribute('role', 'group');
@@ -447,17 +436,18 @@ class ExplainWidget extends HTMLElement {
     }
   }
 
-  // ---------- prompt library: the user's own prompts, per mode ----------
-  #promptMode() { return this.mode === 'dev' ? 'dev' : 'user'; }
+  // ---------- prompt library: the user's own prompts ----------
+  // Two lists, so a saved list survives: one for use with a server (the code), one for page-only use.
+  #promptSet() { return this.server ? 'dev' : 'user'; }
   #prompts() {
     const all = this.#load(localStorage, PROMPTS_KEY, {});
-    const list = all?.[this.#promptMode()];
-    return Array.isArray(list) ? list.filter((x) => typeof x === 'string' && x.trim()) : STARTERS[this.#promptMode()].slice();
+    const list = all?.[this.#promptSet()];
+    return Array.isArray(list) ? list.filter((x) => typeof x === 'string' && x.trim()) : STARTERS[this.#promptSet()].slice();
   }
-  /** Saves this mode's list; null puts back the defaults. */
+  /** Saves this list; null puts back the defaults. */
   #storePrompts(list) {
     const all = this.#load(localStorage, PROMPTS_KEY, {}) || {};
-    if (list) all[this.#promptMode()] = list; else delete all[this.#promptMode()];
+    if (list) all[this.#promptSet()] = list; else delete all[this.#promptSet()];
     try { localStorage.setItem(PROMPTS_KEY, JSON.stringify(all)); } catch {}
   }
   #usePrompt(q) {
@@ -593,7 +583,7 @@ class ExplainWidget extends HTMLElement {
         if (seq !== this.#configSeq) return;
         this.config = null;
       }
-      this.#applyMode();
+      this.#applyAccess();
       this.#renderReadiness();
     })();
     this.#configPromise = p;
@@ -617,8 +607,12 @@ class ExplainWidget extends HTMLElement {
       }
       return;
     }
-    const show = this.mode === 'dev' || !r.configured || r.status === 'error' || r.status === 'unavailable';
-    if (!show) { el.hidden = true; return; }
+    if (this.config && !this.config.unlocked) {
+      el.dataset.status = 'locked';
+      el.textContent = this.config.access === 'off' ? 'Developer access is off on this server.' : 'Locked. Enter the developer token in Settings.';
+      el.hidden = false;
+      return;
+    }
     el.dataset.status = r.status || 'configured';
     const pname = r.providerName || r.provider;
     const label = pname ? `${pname}${r.model ? ` (${r.model})` : ''}` : 'none';
@@ -633,43 +627,14 @@ class ExplainWidget extends HTMLElement {
     }
     el.hidden = false;
   }
-  #devAvailable() {
-    return !!this.server && !!this.config && this.config.modes?.dev !== 'off';
+  /** Code tools are available: a server is configured and this browser has developer access. */
+  get #dev() {
+    return !!this.server && !!this.config?.unlocked;
   }
-  async #setMode(mode) {
-    await this.#ensureConfig();
-    if (mode === 'dev' && this.config?.modes?.dev === 'token' && !this.secrets.devToken && !this.config?.devUnlocked) {
-      this.$('settings').hidden = false;
-      this.$('gear').setAttribute('aria-expanded', 'true');
-      return this.#say('bot', 'Dev mode needs the developer token from your team. Enter it in Settings.');
-    }
-    if (mode !== this.mode) {
-      this.#sessionEpoch++;
-      this.#abortInFlight();
-      this.#cancelTransient();
-      if (this.quiz) this.#setQuiz(null);
-    }
-    this.mode = mode;
-    this.#applyMode();
-    this.#renderReadiness();
-    this.#persist();
-    // Nothing asked yet: show this mode's welcome (and starters) instead of stacking a second greeting.
-    if (!this.msgs.some((x) => x.who === 'user')) {
-      this.msgs = [];
-      this.$('log').replaceChildren();
-      this.#welcome();
-      this.#persist();
-    }
-    if (!this.$('prompts').hidden) this.#renderPrompts();
-  }
-  #applyMode() {
-    const dev = this.mode === 'dev' && this.#devAvailable();
-    if (this.mode === 'dev' && !dev) this.mode = 'user';
-    this.$('modes').hidden = !this.#devAvailable();
-    this.$('mode-user').setAttribute('aria-pressed', String(!dev));
-    this.$('mode-dev').setAttribute('aria-pressed', String(dev));
+  #applyAccess() {
+    const dev = this.#dev;
     this.$('lenses').hidden = !dev;
-    this.$('panel').querySelector('header span').textContent = dev ? 'Explain the code' : 'Explain this page';
+    this.$('panel').querySelector('header span').textContent = dev ? 'Explain the code' : this.server ? 'Explain it back' : 'Explain this page';
     this.#showTarget();
     this.#syncState();
   }
@@ -696,7 +661,7 @@ class ExplainWidget extends HTMLElement {
     if (this.picking) {
       lbl.textContent = 'Click an element on the page. Esc cancels.';
       t.hidden = false;
-    } else if (d && this.mode === 'dev') {
+    } else if (d && this.#dev) {
       lbl.textContent = `Selected: <${d.tag}> ${d.text ? `"${d.text.slice(0, 50)}"` : d.id ? `#${d.id}` : ''}${d.detached ? ' (re-rendered)' : ''}`;
       t.hidden = false;
     } else t.hidden = true;
@@ -805,7 +770,7 @@ class ExplainWidget extends HTMLElement {
       d.append(ul);
       box.append(d);
     }
-    if (answerId && this.server && this.mode === 'dev') {
+    if (answerId && this.#dev) {
       const actions = el('div', 'evidence-actions');
       const verdict = (v) => async (e) => {
         for (const b of actions.querySelectorAll('button[data-verdict]')) b.disabled = true;
@@ -839,7 +804,7 @@ class ExplainWidget extends HTMLElement {
     if (on) {
       const d = document.createElement('div');
       d.className = 'thinking';
-      d.textContent = this.mode === 'dev' ? 'Reading the code' : 'Thinking'; // the stylesheet animates the dots
+      d.textContent = this.#dev ? 'Reading the code' : 'Thinking'; // the stylesheet animates the dots
       this.$('log').append(d);
       this.$('log').scrollTop = this.$('log').scrollHeight;
     }
@@ -963,15 +928,16 @@ class ExplainWidget extends HTMLElement {
     }
   }
   #canAsk() {
-    if (this.server) return !(this.config && this.config.ai === false);
+    if (this.server) return !(this.config && (this.config.ai === false || !this.config.unlocked));
     const p = this.settings.provider || this.getAttribute('provider') || 'anthropic';
     const base = this.settings.baseUrl || this.getAttribute('base-url');
     return !!(this.secrets.apiKey || this.getAttribute('proxy-url') || (base && (p === 'openai-compatible' || p === 'openai')));
   }
   #cannotAskMessage(action = 'answer this') {
+    if (this.server && this.config && !this.config.unlocked) return this.config.access === 'off' ? 'Developer access is off on this server.' : 'Enter the developer token in Settings to use the assistant.';
     if (this.server && this.config?.readiness?.ai) {
       const r = this.config.readiness.ai;
-      return `${r.message}${r.hint ? ` ${r.hint}` : ''} Navigation${this.mode === 'dev' ? ', Map this screen, and Record a click' : ''} still work without AI.`;
+      return `${r.message}${r.hint ? ` ${r.hint}` : ''} Navigation${this.#dev ? ', Map this screen, and Record a click' : ''} still work without AI.`;
     }
     return this.server
       ? `The server has no AI provider configured to ${action}. Set ANTHROPIC_API_KEY, OPENAI_API_KEY or OPENAI_BASE_URL on the server.`
@@ -1003,7 +969,7 @@ class ExplainWidget extends HTMLElement {
           method: 'POST',
           headers: this.#headers(),
           signal: ctrl.signal,
-          body: JSON.stringify({ mode: this.mode, lens, messages, page: this.#page(), element: el || undefined, focus, lastAnswerId: this.lastAnswerId || undefined }),
+          body: JSON.stringify({ lens, messages, page: this.#page(), element: el || undefined, focus, lastAnswerId: this.lastAnswerId || undefined }),
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) {
@@ -1063,10 +1029,10 @@ class ExplainWidget extends HTMLElement {
     return undefined;
   }
 
-  // ---------- runtime screen intelligence (developer mode) ----------
+  // ---------- runtime screen intelligence ----------
   #runtimeReady() {
-    if (!this.server || this.mode !== 'dev') return 'Switch to Dev mode first.';
-    if (!this.config?.devUnlocked) return 'Recording needs developer access (a valid developer token, or this server in local open mode).';
+    if (!this.server) return 'Recording needs the assistant server (it holds the code index).';
+    if (!this.config?.unlocked) return 'Recording needs developer access (a valid developer token, or this server in local open mode).';
     if (!this.config?.knowledge) return 'This server has no knowledge graph yet. Run: explain index';
     return null;
   }
@@ -1130,7 +1096,7 @@ class ExplainWidget extends HTMLElement {
   async #startQuiz() {
     if (!this.#canAsk()) return this.#say('bot', this.#cannotAskMessage('start a quiz'));
     const el = this.#currentElement();
-    const about = this.mode === 'dev' ? (el ? 'the code behind the selected element' : 'the code behind this screen') : 'this page';
+    const about = this.#dev ? (el ? 'the code behind the selected element' : 'the code behind this screen') : 'this page';
     const focus = el ? el.text || el.id || el.ariaLabel : undefined;
     this.#setQuiz({ index: 1, total: QUIZ_LENGTH, focus, msgs: [{ role: 'user', content: quizStart(QUIZ_LENGTH) }] });
     this.#say('bot', `Quiz: ${QUIZ_LENGTH} questions about ${about}. Answer in your own words. Type "hint", "skip" or "quit" at any time.`);
@@ -1264,7 +1230,7 @@ class ExplainWidget extends HTMLElement {
       this.#showTarget();
       this.#syncState();
       const d = this.#currentElement();
-      if (this.mode === 'dev') {
+      if (this.#dev) {
         this.$('lenses').querySelector('button')?.focus();
         return;
       }

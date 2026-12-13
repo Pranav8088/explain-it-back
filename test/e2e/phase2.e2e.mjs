@@ -3,7 +3,7 @@
 //      quiz and ask explain the missing provider cleanly without failing mid-quiz.
 //   2. Element picker: repeated #pick clicks never attach duplicate listeners, Escape cancels picking without
 //      closing the panel, settings Escape closes settings only, panel Escape returns focus to launcher.
-//   3. Intentional Dev mode lens selection: picking an element does NOT auto-fire an AI request; repeated
+//   3. Intentional lens selection: picking an element does NOT auto-fire an AI request; repeated
 //      selection updates cleanly; detached/re-rendered elements preserve context; Clear button resets target.
 //   4. Request cancellation & stale-response protection: closing the panel or switching modes mid-request
 //      aborts the in-flight request and prevents stale responses from mutating the log or history.
@@ -46,7 +46,7 @@ const logText = (page) => page.evaluate(() => document.querySelector('explain-wi
 
     // Offline features: navigation & Screen map & Record a click work with no AI.
     if (engine) {
-      await shadow(page, '#mode-dev').click();
+      await shadow(page, '#lenses').waitFor({ state: 'visible' });
       await shadow(page, '#lenses button[data-lens="screen"]').click();
       await page.waitForFunction(() => /Screen map/.test(document.querySelector('explain-widget').shadowRoot.getElementById('log').innerText));
       assert.match(await logText(page), /Subscribe → handleSubscribe/);
@@ -94,7 +94,7 @@ const logText = (page) => page.evaluate(() => document.querySelector('explain-wi
     assert.equal('apiKey' in cfg.readiness.ai, false);
 
     await shadow(page, '#fab').click();
-    await shadow(page, '#mode-dev').click();
+    await shadow(page, '#lenses').waitFor({ state: 'visible' });
 
     // 2. Escape handling: settings -> keeps panel open; picker -> keeps panel open; panel -> closes & focuses #fab.
     await shadow(page, '#gear').click();
@@ -106,17 +106,17 @@ const logText = (page) => page.evaluate(() => document.querySelector('explain-wi
     // Repeated #pick clicks do not leak/duplicate listeners; Escape cancels cleanly.
     await shadow(page, '#pick').click();
     await shadow(page, '#pick').click(); // toggles picking off cleanly
-    assert.equal(await shadow(page, '#panel').getAttribute('data-state'), 'DEVELOPER_MODE');
+    assert.equal(await shadow(page, '#panel').getAttribute('data-state'), 'DEVELOPER_READY');
     await shadow(page, '#pick').click();
     assert.equal(await shadow(page, '#panel').getAttribute('data-state'), 'ELEMENT_PICKING');
     await page.keyboard.press('Escape');
-    assert.equal(await shadow(page, '#panel').getAttribute('data-state'), 'DEVELOPER_MODE');
+    assert.equal(await shadow(page, '#panel').getAttribute('data-state'), 'DEVELOPER_READY');
     assert.equal(await shadow(page, '#panel').isVisible(), true, 'Escape from picking keeps panel open');
 
     // 3. Repeated selection without auto-AI, explicit lens selection, and detached DOM element handling.
     await shadow(page, '#pick').click();
     await page.locator('#sub').click();
-    assert.equal(calls.length, 0, 'Dev mode selection waits for explicit lens choice');
+    assert.equal(calls.length, 0, 'selection waits for explicit lens choice');
     assert.equal(await shadow(page, '#panel').getAttribute('data-state'), 'LENS_SELECTION');
     assert.equal(await page.locator('#status').innerText(), '', 'real Subscribe button was not clicked');
     await shadow(page, '#lenses button[data-lens="what"]').click();
@@ -147,10 +147,10 @@ const logText = (page) => page.evaluate(() => document.querySelector('explain-wi
     assert.match(await shadow(page, '#target').innerText(), /\(re-rendered\)/);
     assert.match(calls[3].system, /detached\/re-rendered/);
 
-    // Clear selection resets back to DEVELOPER_MODE.
+    // Clear selection resets back to DEVELOPER_READY.
     await shadow(page, '#target-clear').click();
     assert.equal(await shadow(page, '#target').isVisible(), false);
-    assert.equal(await shadow(page, '#panel').getAttribute('data-state'), 'DEVELOPER_MODE');
+    assert.equal(await shadow(page, '#panel').getAttribute('data-state'), 'DEVELOPER_READY');
 
     // 4. Closing panel mid-request cancels the in-flight request and prevents stale output.
     delayMs = 800;

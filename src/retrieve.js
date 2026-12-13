@@ -54,8 +54,7 @@ function prepare(index) {
   return prepared;
 }
 
-/** @param {(doc:object)=>boolean} [o.docFilter]  only these docs may match (applied before ranking, not after) */
-export function search(index, query, { limit = 12, types, docFilter } = {}) {
+export function search(index, query, { limit = 12, types } = {}) {
   const P = prepare(index);
   const q = [...new Set(tokenize(query))];
   if (!q.length) return [];
@@ -64,7 +63,6 @@ export function search(index, query, { limit = 12, types, docFilter } = {}) {
   const scored = [];
   for (const d of P.docs) {
     if (types && !types.includes(d.ref.type)) continue;
-    if (docFilter && d.ref.type === 'doc' && !docFilter(index.docs[d.ref.i])) continue;
     let score = 0;
     let matched = 0;
     const tf = new Map();
@@ -223,8 +221,8 @@ const CHANGELOG = /(^|\/)(changelog|changes|history|release[-_ ]?notes|news)[^/]
  * or be a decision record about it; otherwise the best keyword matches are used.
  * A relevant decision record comes whole (context, decision, consequences).
  */
-function relevantDocs(index, query, { adrFirst = true, limit = 4, mention = [], only } = {}) {
-  const hits = search(index, query, { types: ['doc'], limit: limit * 5, docFilter: only })
+function relevantDocs(index, query, { adrFirst = true, limit = 4, mention = [] } = {}) {
+  const hits = search(index, query, { types: ['doc'], limit: limit * 5 })
     .map((h) => ({ ...h, doc: index.docs[h.i] }))
     // Changelogs mention everything; they are weak evidence for "why".
     .map((h) => ({ ...h, score: h.score * (CHANGELOG.test(h.doc.file) ? 0.3 : 1) * (h.doc.adr ? 1.5 : 1) }))
@@ -237,7 +235,7 @@ function relevantDocs(index, query, { adrFirst = true, limit = 4, mention = [], 
     : hits.filter((h) => h.score >= top * 0.45);
   kept = kept.map((h) => h.doc);
   for (const file of new Set(kept.filter((d) => d.adr).map((d) => d.file))) {
-    for (const d of index.docs) if (d.file === file && !kept.includes(d) && (!only || only(d))) kept.push(d);
+    for (const d of index.docs) if (d.file === file && !kept.includes(d)) kept.push(d);
   }
   if (adrFirst) kept.sort((a, b) => Number(b.adr) - Number(a.adr) || (a.file === b.file ? a.line - b.line : 0));
   return kept.slice(0, limit);
@@ -363,24 +361,6 @@ export function retrieveForDev(index, { question = '', element, pageUrl, budget 
     shown.push({ file: d.file, start: d.line, end: d.line + d.text.split('\n').length - 1, kind: 'doc' });
   }
   return { context: parts.join('\n\n'), sources: dedupe(sources), found: flow.symbols.length > 0, shown };
-}
-
-/** Code examples in help docs are developer material: user mode never shows code. */
-export function stripForUsers(text) {
-  return String(text)
-    .replace(/^[ \t]{0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^[ \t]{0,3}\1[ \t]*(?=\r?$)|(?![\s\S]))/gm, '(code example omitted)')
-    .replace(/<!--[\s\S]*?(?:-->|$)/g, '');
-}
-
-/**
- * Context for end users: only docs the repo lists as help (index.docs[].help, see DEFAULT_HELP_DOCS),
- * with code examples removed. Never code, decision records, runbooks or other internal docs.
- * An index built before the allowlist existed has no `help` flags, so it yields nothing (fail closed).
- */
-export function retrieveForUser(index, { question = '', element } = {}) {
-  const q = [question, element?.text, element?.ariaLabel].filter(Boolean).join(' ');
-  const docs = relevantDocs(index, q, { adrFirst: false, limit: 4, only: (d) => d.help === true });
-  return { context: docs.map((d) => `<help_doc title="${escapeAttr(d.heading)}">\n${escapeTags(stripForUsers(d.text))}\n</help_doc>`).join('\n\n'), sources: [] };
 }
 
 /** A map of the whole system for architecture / design questions. */

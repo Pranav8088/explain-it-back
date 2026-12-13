@@ -21,7 +21,7 @@ try {
   page.on('request', (r) => { if (r.url().includes('/explain/')) sent.push({ url: r.url(), body: r.postData() || '' }); });
   await page.goto(url);
   await W(page, '#fab').click();
-  await W(page, '#mode-dev').click();
+  await W(page, '#lenses').waitFor({ state: 'visible' });
   assert.equal(await fetchIsNative(page), true, 'nothing is patched before recording');
 
   // 1. Record a click: the click really happens, its request is matched to the route, fetch is restored after.

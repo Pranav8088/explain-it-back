@@ -7,9 +7,9 @@ import { basename, join, posix } from 'node:path';
 import { languageFor } from './languages.js';
 import { MAX_BODY, callSites, chunkMarkdown, extractClientCalls, extractImports, extractRoutes, extractSymbols, extractUi, fileRoute, redact } from './extract.js';
 
-// 2: docs carry `help` (user-mode allowlist). Older indexes give user mode no docs until rebuilt.
 // 3: calls are [from, to, via]; routes carry handlerVia; client calls carry match/methodMatch.
-export const INDEX_VERSION = 3;
+// 4: user mode removed: docs no longer carry `help`, the index has no helpDocs / includeSource fields (source is always kept).
+export const INDEX_VERSION = 4;
 
 /**
  * How a relationship was established. The index is built with patterns, not a compiler, so it says how sure it is.
@@ -56,43 +56,6 @@ const COMMON_NAMES = new Set(('get set has put add run call apply bind push pop 
   + 'upper encode decode serialize deserialize validate check use connect disconnect listen dispatch subscribe unsubscribe '
   + 'setstate usestate useeffect usememo usecallback useref json text status sleep wait require import export default new super').split(' '));
 
-// ---------- user-mode help docs: an explicit allowlist ----------
-// User mode answers end users, so it may only quote docs written for them. Everything else (ADRs, runbooks,
-// CONTRIBUTING, internal notes) stays developer-only unless the repo explicitly lists it as help.
-export const DEFAULT_HELP_DOCS = ['README', 'README.*', 'docs/help/**', 'help/**'];
-export const CONFIG_FILE = 'explain.config.json';
-
-/** Minimal glob: `**` any folders, `*` within one path segment, `?` one character. Case-insensitive. */
-export function globToRegExp(glob) {
-  let re = '';
-  const g = String(glob).replace(/\\/g, '/').replace(/^\.?\//, '');
-  for (let i = 0; i < g.length; i++) {
-    const c = g[i];
-    if (c === '*' && g[i + 1] === '*') {
-      i++;
-      if (g[i + 1] === '/') { i++; re += '(?:.*/)?'; } else re += '.*';
-    } else if (c === '*') re += '[^/]*';
-    else if (c === '?') re += '[^/]';
-    else re += c.replace(/[.+^${}()|[\]\\]/g, '\\$&');
-  }
-  return new RegExp(`^${re}$`, 'i');
-}
-
-/** Repo settings from explain.config.json (committed, so the whole team shares them). */
-export function loadConfig(root) {
-  let text;
-  try { text = readFileSync(join(root, CONFIG_FILE), 'utf8'); } catch (e) {
-    if (e.code === 'ENOENT') return {};
-    throw new Error(`Cannot read ${CONFIG_FILE}: ${e.message}`);
-  }
-  let config;
-  try { config = JSON.parse(text); } catch (e) { throw new Error(`${CONFIG_FILE} is not valid JSON: ${e.message}`); }
-  if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error(`${CONFIG_FILE} must contain a JSON object.`);
-  if (config.helpDocs !== undefined && (!Array.isArray(config.helpDocs) || !config.helpDocs.every((p) => typeof p === 'string' && p.trim()))) {
-    throw new Error(`${CONFIG_FILE}: "helpDocs" must be a list of path patterns, e.g. ["docs/help/**", "README.md"].`);
-  }
-  return config;
-}
 const SKIP_DIRS = new Set(['node_modules', '.git', '.hg', '.svn', 'dist', 'build', 'out', 'target', 'bin', 'obj', 'vendor', '.next', '.nuxt', '.svelte-kit', '.output', 'coverage', '__pycache__', '.venv', 'venv', 'env', '.tox', '.mypy_cache', '.pytest_cache', '.gradle', '.idea', '.vscode', 'Pods', 'DerivedData', '.dart_tool', '.explain', 'bower_components', 'jspm_packages', '.terraform', '.cache', 'tmp', 'logs', 'graphify-out', '.graphify']);
 export const SECRET_FILES = /(^|\/)(\.env(\..*)?|.*\.(pem|key|p12|pfx|jks|keystore|crt|cer)|id_[rd]sa.*|.*credentials.*|.*secrets?\.(json|ya?ml|toml|ini)|\.npmrc|\.pypirc|\.netrc)$/i;
 export const LOCKFILES = /(^|\/)(package-lock\.json|yarn\.lock|pnpm-lock\.yaml|Cargo\.lock|poetry\.lock|Gemfile\.lock|composer\.lock|go\.sum)$/;
@@ -206,13 +169,8 @@ export function routeMatch(clientPath, routePath) {
 }
 
 /**
- * @param {string[]} [o.helpDocs]  path patterns of docs written for end users (user mode). Default: explain.config.json
- *                                 "helpDocs", else DEFAULT_HELP_DOCS. Listing them replaces the defaults.
  */
-export function buildIndex(root, { includeSource = true, maxFiles = 5000, git = true, log = () => {}, helpDocs } = {}) {
-  const helpPatterns = helpDocs ?? loadConfig(root).helpDocs ?? DEFAULT_HELP_DOCS;
-  const helpRes = helpPatterns.map(globToRegExp);
-  const isHelpDoc = (p) => helpRes.some((re) => re.test(p));
+export function buildIndex(root, { maxFiles = 5000, git = true, log = () => {} } = {}) {
   const all = listFiles(root).filter((p) => !skipPath(p) && languageFor(p));
   if (all.length > maxFiles) log(`Indexing the first ${maxFiles} of ${all.length} files (raise --max-files to index more).`);
   const paths = all.slice(0, maxFiles);
@@ -246,8 +204,7 @@ export function buildIndex(root, { includeSource = true, maxFiles = 5000, git = 
     const safeLines = text.split(/\r?\n/);
 
     if (info.doc) {
-      const help = isHelpDoc(path);
-      for (const c of chunkMarkdown(text)) docs.push({ file: path, ...c, adr: /(^|\/)(adr|adrs|decisions?|rfcs?)(\/|$)|(^|\/)\d{3,4}-[\w-]+\.md$/i.test(path), help });
+      for (const c of chunkMarkdown(text)) docs.push({ file: path, ...c, adr: /(^|\/)(adr|adrs|decisions?|rfcs?)(\/|$)|(^|\/)\d{3,4}-[\w-]+\.md$/i.test(path) });
       continue;
     }
     const lang = info.lang;
@@ -259,7 +216,7 @@ export function buildIndex(root, { includeSource = true, maxFiles = 5000, git = 
       const id = `${path}#${s.name}:${s.line}`;
       const body = safeLines.slice(s.line - 1, Math.min(s.end, s.line - 1 + MAX_BODY)).join('\n');
       bodies.set(id, body);
-      symbols.push({ id, name: s.name, kind: s.kind, file: path, line: s.line, end: s.end, signature: s.signature, doc: s.doc, parent: s.parent, ...(includeSource ? { body } : {}) });
+      symbols.push({ id, name: s.name, kind: s.kind, file: path, line: s.line, end: s.end, signature: s.signature, doc: s.doc, parent: s.parent, body });
     }
     const fileRoutes = extractRoutes(text);
     for (const r of fileRoutes) routes.push({ ...r, file: path });
@@ -276,7 +233,7 @@ export function buildIndex(root, { includeSource = true, maxFiles = 5000, git = 
       imports: [...new Set(imports)],
       ui: extractUi(text),
       commits: history.get(path) || [],
-      ...(includeSource && fileSymbols.length === 0 ? { head: safeLines.slice(0, 60).join('\n') } : {}),
+      ...(fileSymbols.length === 0 ? { head: safeLines.slice(0, 60).join('\n') } : {}),
     });
   }
 
@@ -382,9 +339,7 @@ export function buildIndex(root, { includeSource = true, maxFiles = 5000, git = 
     name: basename(root),
     createdAt: new Date().toISOString(),
     gitHead: git ? gitHead(root) : null, // lets `explain doctor` tell when the index is out of date
-    includeSource,
-    helpDocs: helpPatterns,
-    stats: { files: files.length, symbols: symbols.length, routes: routes.length, docs: docs.length, helpDocs: new Set(docs.filter((d) => d.help).map((d) => d.file)).size, skipped: skipped.length, notIndexed: Math.max(0, all.length - paths.length), languages: langCount },
+    stats: { files: files.length, symbols: symbols.length, routes: routes.length, docs: docs.length, skipped: skipped.length, notIndexed: Math.max(0, all.length - paths.length), languages: langCount },
     skipped: skipped.slice(0, 500),
     hashes,
     summary: readme ? readme.text.slice(0, 1200) : '',

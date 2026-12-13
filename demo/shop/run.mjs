@@ -13,7 +13,7 @@ const root = fileURLToPath(new URL('.', import.meta.url));
 const repoRoot = resolve(root, '../..');
 
 /**
- * @param {object} [o] askFn replaces the AI call (used by the e2e tests); devToken switches dev mode to "token";
+ * @param {object} [o] askFn replaces the AI call (used by the e2e tests); devToken switches access to "token";
  *                     knowledge: false uses only the JSON index (the knowledge graph needs Node >= 22.5).
  */
 export async function startDemo({ port = 4173, askFn, devToken, knowledge = KnowledgeEngine.available(), llm, liveCheck } = {}) {

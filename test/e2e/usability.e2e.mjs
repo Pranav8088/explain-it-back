@@ -30,7 +30,7 @@ try {
   // 1. Starter questions fill the box (editable), they do not send.
   assert.ok(await page.locator('.starters .chip').count() >= 3);
   await page.locator('.starters .chip').first().click();
-  assert.equal(await page.locator('#input').inputValue(), 'What is this page for?');
+  assert.equal(await page.locator('#input').inputValue(), 'How does this page work, end to end?');
   assert.equal(asked.length, 0);
 
   // 2. A second message shows immediately, marked as waiting, while the first answer loads.
@@ -102,8 +102,8 @@ try {
   await page.locator('#prompt-add').click();
   await page.locator('#prompt-list textarea').fill('Which fields are required');
   await page.getByRole('button', { name: 'Save prompt' }).click();
-  assert.deepEqual(await page.locator('#prompt-list .prompt-use').allInnerTexts(), ['What does this page let me do', 'What happens when I submit this form?', 'Which fields are required']);
-  assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('explain-it-back:prompts')).user.length), 3, 'persisted');
+  assert.deepEqual(await page.locator('#prompt-list .prompt-use').allInnerTexts(), ['What does this page let me do', 'Where is the data for this page stored?', 'Which fields are required']);
+  assert.deepEqual(await page.evaluate(() => JSON.parse(localStorage.getItem('explain-it-back:prompts')).dev.length), 3, 'persisted');
   await page.locator('#prompt-list .prompt-use').last().click();
   assert.equal(await page.locator('#input').inputValue(), 'Which fields are required', 'using a prompt fills the box');
   assert.equal(await page.locator('#prompts').isVisible(), false, 'and closes the library');
@@ -112,11 +112,11 @@ try {
   assert.equal(asked.length, sentBefore, 'nothing sent');
   await page.locator('#input').fill('');
   await page.locator('#new-chat').click();
-  assert.deepEqual(await page.locator('.starters .chip').allInnerTexts(), ['What does this page let me do', 'What happens when I submit this form?', 'Which fields are required'], 'starters follow the library');
+  assert.deepEqual(await page.locator('.starters .chip').allInnerTexts(), ['What does this page let me do', 'Where is the data for this page stored?', 'Which fields are required'], 'starters follow the library');
   await page.locator('#prompt-toggle').click();
   await page.locator('#prompt-reset').click();
   assert.equal(await page.locator('#prompt-list .prompt-use').count(), 3);
-  assert.match(await page.locator('.starters .chip').first().innerText(), /What is this page for/, 'reset restores defaults');
+  assert.match(await page.locator('.starters .chip').first().innerText(), /How does this page work/, 'reset restores defaults');
   await page.keyboard.press('Escape');
   assert.equal(await page.locator('#prompts').isVisible(), false, 'Esc closes the library');
 

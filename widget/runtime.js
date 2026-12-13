@@ -1,4 +1,4 @@
-// Runtime Screen Intelligence, browser side (developer mode only).
+// Runtime Screen Intelligence, browser side (needs developer access).
 //
 // createRecorder(): "Record a click". Observes the fetch / XMLHttpRequest calls the HOST app makes right after one
 // real click, then restores everything. Rules it keeps, because it touches the app's own network layer:

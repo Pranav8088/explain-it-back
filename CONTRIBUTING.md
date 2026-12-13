@@ -16,7 +16,7 @@ npm run demo                               # try it by hand (needs an AI key for
 | `src/indexer/extract.js` | per-file extraction: symbol bodies, routes, frontend API calls, UI strings/handlers, secret redaction |
 | `src/indexer/build.js` | walks the repo, resolves imports, links calls, routes and frontend calls; writes the index |
 | `src/retrieve.js` | screen element → code, flow tracing, keyword search (BM25), context for each mode |
-| `src/prompts.js` | system prompts for user mode, developer lenses and the architecture overview |
+| `src/prompts.js` | system prompts: the developer lenses and the architecture overview |
 | `server/explain-server.js` | HTTP handler: auth (dev token), validation, rate limit, retrieval + AI call |
 | `widget/explain-widget.js` | the `<explain-widget>` web component (no framework) |
 | `cli/` | `explain` command |
@@ -48,6 +48,6 @@ Test with a real project before opening a PR. `node cli/explain.js index <repo> 
 ## Principles
 
 - **Grounded**: answers cite `file:line`; "why" is either recorded (comment, commit, doc) or clearly marked as inferred.
-- **Safe by default**: user mode never sees code; secrets are redacted at index time; model output is never rendered as HTML.
+- **Safe by default**: every route that reads the repository needs developer access; secrets are redacted at index time; model output is never rendered as HTML.
 - **Plain words first** for beginners, with the technical term in parentheses.
 - **No runtime dependencies** unless there is no other way.

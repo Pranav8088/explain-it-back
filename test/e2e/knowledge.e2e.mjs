@@ -33,7 +33,7 @@ try {
   await page.evaluate(() => document.querySelector('explain-widget').style.removeProperty('--eib-color-fg'));
   await shadow(page, '#fab').click();
   assert.equal(await shadow(page, '#fab').getAttribute('aria-expanded'), 'true');
-  await shadow(page, '#mode-dev').click();
+  await shadow(page, '#lenses').waitFor({ state: 'visible' });
 
   // Picking draws an overlay; the page's own element keeps its style attribute.
   await shadow(page, '#pick').click();
@@ -41,7 +41,7 @@ try {
   assert.equal(await shadow(page, '#pick-outline').isVisible(), true);
   assert.equal(await page.locator('#sub').getAttribute('style'), null, 'host page element untouched');
   await page.locator('#sub').click();
-  assert.equal(calls.length, 0, 'picking in Dev mode waits for lens selection');
+  assert.equal(calls.length, 0, 'picking waits for lens selection');
   await shadow(page, '#lenses button[data-lens="explain"]').click();
   await shadow(page, '#send').click(); // question lenses only fill the message box; sending is explicit
   await page.waitForFunction(() => document.querySelector('explain-widget').shadowRoot.querySelector('.msg.bot .evidence'));
