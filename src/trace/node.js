@@ -30,7 +30,7 @@ export function inboundParent(req) {
 }
 
 /** Wraps `request` events on http/https servers so every request becomes a root (or joined) span. */
-export function instrumentServers({ recorder, context, http, https }) {
+export function instrumentServers({ recorder, context, http, https, ignorePaths = ['/explain/'] }) {
   const patched = [];
   for (const mod of [http, https]) {
     const proto = mod?.Server?.prototype;
@@ -38,6 +38,8 @@ export function instrumentServers({ recorder, context, http, https }) {
     const orig = proto.emit;
     proto.emit = function emit(ev, req, res) {
       if (ev !== 'request' || !req?.headers || !res || recorder.level === 'off') return orig.apply(this, arguments);
+      // The assistant's own routes (and the recorder's deliveries to them) are tooling, not the application under study.
+      if (req.headers['x-explain-trace-sink'] || ignorePaths.some((p) => String(req.url || '').startsWith(p))) return orig.apply(this, arguments);
       const { parent, note } = inboundParent(req);
       const s = sanitizeRequestUrl(req.url || '/');
       const method = String(req.method || 'GET').toUpperCase();

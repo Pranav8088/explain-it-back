@@ -9,7 +9,7 @@ export function httpSink(url, { token, timeoutMs = 3000 } = {}) {
   const rawRequest = mod.request;
   return (batch) => new Promise((resolve, reject) => {
     const body = JSON.stringify({ events: batch });
-    const req = rawRequest(u, { method: 'POST', headers: { 'content-type': 'application/json', 'content-length': Buffer.byteLength(body), ...(token ? { 'x-explain-dev-token': token } : {}) }, timeout: timeoutMs }, (res) => {
+    const req = rawRequest(u, { method: 'POST', headers: { 'x-explain-trace-sink': '1', 'content-type': 'application/json', 'content-length': Buffer.byteLength(body), ...(token ? { 'x-explain-dev-token': token } : {}) }, timeout: timeoutMs }, (res) => {
       res.resume();
       res.on('end', () => (res.statusCode >= 200 && res.statusCode < 300 ? resolve() : reject(new Error(`ingest answered ${res.statusCode}`))));
     });

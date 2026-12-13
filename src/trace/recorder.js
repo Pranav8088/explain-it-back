@@ -82,6 +82,8 @@ export function createRecorder({ source = 'node', context, sink, level = 'basic'
     if (parent) { traceId = parent.traceId; parentId = parent.spanId; sampled = parent.sampled !== false; }
     else { traceId = newTraceId(); sampled = o.forceSample || rate >= 1 || random() < rate; }
     const spanId = newSpanId();
+    // A parent that is only the current interaction window (no call stack links it) is recorded as such.
+    const parentKnown = o.parentKnown !== false && !parent?.fallback;
     const ctx = { traceId, spanId, sampled };
     if (!sampled) { stats.sampledOut++; return { ctx, end() {} }; }
     const t0 = epochNow();
@@ -102,7 +104,7 @@ export function createRecorder({ source = 'node', context, sink, level = 'basic'
         if (o.line) rec.line = o.line;
         if (o.locationSource) rec.locationSource = o.locationSource;
         if (o.fn) rec.fn = o.fn;
-        if (o.parentKnown === false) rec.parentKnown = false;
+        if (!parentKnown) rec.parentKnown = false;
         const attrs = { ...o.attrs, ...extra.attrs };
         if (Object.keys(attrs).length) rec.attrs = attrs;
         if (extra.error) rec.error = describeError(extra.error);

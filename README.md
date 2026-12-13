@@ -139,6 +139,32 @@ explain knowledge stale        # answers whose code changed since
 
 Embeddings are local by default; `EXPLAIN_EMBEDDINGS=ollama` or `openai` (with `EXPLAIN_EMBED_BASE_URL`, `EXPLAIN_EMBED_MODEL`) switches to a neural model. On Node 20 everything works with the JSON index. Design: [docs/architecture/knowledge-engine.md](docs/architecture/knowledge-engine.md); measurements: [docs/architecture/knowledge-engine-eval.md](docs/architecture/knowledge-engine-eval.md) (`npm run eval`).
 
+## See what actually ran: execution recording
+
+The code index tells you what *can* happen. Recording shows what *did*. Start your Node app through `explain trace`:
+
+```bash
+explain serve                              # the assistant (holds the traces)
+explain trace -- node server.js            # your app, with recording (add --level detailed for argument shapes)
+```
+
+Then open the widget, go to **Traces**, choose **Trace a click** and click something on your page. You get one trace from the click through the browser request into the server: route, service, repository, every function with its **real file and line**, real durations, errors with the line they were thrown at. Select a step to see its source next to what the code index says is at that line (**STATICALLY VERIFIED** when they agree).
+
+Every row is labelled by how it is known: **OBSERVED** (it ran, and was recorded), **STATICALLY VERIFIED** (the index agrees), **INFERRED**, **UNKNOWN**. A step that is not instrumented cannot appear, so the view lists what is not instrumented (generators, constructors, code in libraries) instead of implying it did not run. A step that did not run, for example a service the request never reached, is simply absent.
+
+How it works, and what it does not do:
+
+- It rewrites your project's JavaScript as it loads (CommonJS and ES modules) so each function body is a span. Line numbers never move. A file that cannot be rewritten safely is left alone and reported. Code in `node_modules` is not touched.
+- Nothing pauses the app. Spans go into a bounded buffer and are sent in batches in the background; if the server is gone they are dropped, never blocking you. `--sample` records a fraction of requests.
+- **No values by default.** `basic` records names, places, timing and errors. `detailed` adds the *shape* of arguments and results (types, lengths, key names). `values` is an explicit opt-in that also records scalar values, with secrets, tokens, emails and long numbers replaced.
+- The browser's trace id travels in a standard `traceparent` header, only to the same origin. The server only believes an incoming trace id from this machine; a request from anywhere else, or through a proxy, gets a fresh trace.
+- **Supported:** Node.js (and its `http`, `https`, `fetch`), JavaScript. **Not yet:** TypeScript source, JSX, other languages, database drivers (database work shows as the data-access functions), `unhandledRejection`. In the browser, only synchronous nesting has a real call-stack parent; work after an `await` is attached to the click by timing and marked.
+- Recorded traces are kept in memory (bounded, newest kept). Instrumenting your own frontend JavaScript is automatic with `explain serve --static` is NOT done yet; the demo does it (`npm run demo:traced`).
+
+## The workspace
+
+The widget is a panel docked to the right edge, full height. Drag its left edge (or use the arrow keys on it) to resize; the push button moves the page aside instead of covering it. Views: **Explain** (ask questions, lenses, saved prompts), **Traces** (recorded executions: filter, call tree with a waterfall, step detail, source), **Status** (the AI provider, the index, the Rust engine, recording and instrumentation, as they really are).
+
 ## Runtime screen intelligence
 
 Two lenses in the widget connect what is on screen to what the running app really does. No screenshots, no AI call:

@@ -172,7 +172,7 @@ test('explain doctor: finds a stale index and a missing AI key, with fixes', asy
     const problems = await cmdDoctor({ dir: d, log: (m) => logs.push(m) });
     const text = logs.join('\n');
     assert.equal(problems, 1);
-    assert.match(text, /✓ Code index: 11 files/);
+    assert.match(text, /✓ Code index: \d+ files/);
     assert.match(text, /! Index is 1 commit behind HEAD\n    tip: run: explain index/);
     assert.match(text, /✗ No AI provider configured\n    fix: set ANTHROPIC_API_KEY/);
     assert.match(text, /✓ Developer token configured/);

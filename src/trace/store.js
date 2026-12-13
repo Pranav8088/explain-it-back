@@ -1,6 +1,6 @@
 // In-memory trace store with hard bounds. Same interface the SQLite store will implement (Phase 7):
 //   addBatch(events) -> {accepted, rejected, reasons}      list({limit}) -> summaries       get(id) -> trace | null
-//   coverage() -> instrumentation manifests                clear()
+//   coverage() -> instrumentation manifests                clear() (traces only)
 // Everything is validated on the way in (schema.js); nothing the sender says about provenance is believed.
 import { validateManifest, validateSpan } from './schema.js';
 
@@ -34,6 +34,8 @@ export function createTraceStore({ maxSpans = 100_000, maxSpansPerTrace = 5000, 
       traceId: t.id, name: root?.name || spans[0].name, t0, durMs: Math.round((end - t0) * 1000) / 1000,
       spans: spans.length, truncated: t.truncated || 0, errors: spans.filter((s) => s.outcome === 'error').length,
       sources: [...new Set(spans.map((s) => s.source))].sort(), kinds: [...new Set(spans.map((s) => s.kind))].sort(),
+      // The requests this trace made or served (what a developer searches for), capped.
+      requests: [...new Set(spans.filter((s) => s.kind === 'http.server' || s.kind === 'http.client').map((s) => s.name))].slice(0, 8),
     };
   }
 
@@ -94,9 +96,10 @@ export function createTraceStore({ maxSpans = 100_000, maxSpansPerTrace = 5000, 
       return [...manifests.values()].sort((a, b) => a.file.localeCompare(b.file));
     },
 
+    /** Forgets recorded traces. Instrumentation manifests stay: they describe the running app (reported once, at load), not a recording. */
     clear() {
       const n = total;
-      traces.clear(); manifests.clear(); total = 0;
+      traces.clear(); total = 0;
       return { cleared: n };
     },
 

@@ -39,8 +39,9 @@ async function readJson(req) {
   try { return raw ? JSON.parse(raw) : {}; } catch { return {}; }
 }
 
-/** extra(req, res) runs first and returns true if it handled the request (used for the assistant). */
-export function createShopServer({ extra } = {}) {
+/** extra(req, res) runs first and returns true if it handled the request (used for the assistant).
+ *  transform(relPath, text) optionally rewrites served .js files (used by execution recording). */
+export function createShopServer({ extra, transform } = {}) {
   const router = createRouter();
   registerRoutes(router);
   return http.createServer(async (req, res) => {
@@ -49,7 +50,9 @@ export function createShopServer({ extra } = {}) {
       if (await router.handle(req, res)) return;
       const path = normalize(decodeURIComponent(new URL(req.url, 'http://x').pathname)).replace(/^[\\/]+/, '') || 'index.html';
       if (path.includes('..')) return res.writeHead(400).end();
-      const body = await readFile(join(publicDir, path));
+      let body = await readFile(join(publicDir, path));
+      // Optional: serve project JavaScript instrumented (execution recording). Same bytes otherwise.
+      if (transform && extname(path) === '.js') body = transform(`public/${path.replace(/\\/g, '/')}`, body.toString('utf8'));
       res.writeHead(200, { 'content-type': TYPES[extname(path)] || 'application/octet-stream' }).end(body);
     } catch {
       if (!res.headersSent) res.writeHead(404).end('not found');

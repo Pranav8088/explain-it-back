@@ -27,11 +27,12 @@
     "test": "node test/run-unit.mjs",
     "engine:build": "cargo build --release --locked --manifest-path engine/Cargo.toml",
     "engine:test": "cargo test --locked --manifest-path engine/Cargo.toml",
-    "test:e2e": "node test/e2e/widget.e2e.mjs && node test/e2e/devmode.e2e.mjs && node test/e2e/knowledge.e2e.mjs && node test/e2e/runtime.e2e.mjs && node test/e2e/phase2.e2e.mjs && node test/e2e/composer.e2e.mjs && node test/e2e/usability.e2e.mjs",
+    "test:e2e": "node test/e2e/widget.e2e.mjs && node test/e2e/devmode.e2e.mjs && node test/e2e/knowledge.e2e.mjs && node test/e2e/runtime.e2e.mjs && node test/e2e/phase2.e2e.mjs && node test/e2e/composer.e2e.mjs && node test/e2e/usability.e2e.mjs && node test/e2e/workspace.e2e.mjs",
     "eval": "node test/eval/knowledge.eval.mjs",
     "demo": "node demo/shop/run.mjs",
     "demo:page-only": "node test/e2e/serve.mjs",
-    "prepublishOnly": "npm test"
+    "prepublishOnly": "npm test",
+    "demo:traced": "node scripts/demo-traced.mjs"
   },
   "devDependencies": {
     "playwright": "*"

@@ -12,11 +12,11 @@ Branch: `release/0.4.0-validation`. No pushes, no publishing. Owner decisions ar
 | Phase | Status |
 |---|---|
 | 1 Audit + baseline | COMPLETE (`audit-0.4.md`, this ledger) |
-| 2 Remove User mode | 2a COMPLETE (below). 2b docked workspace: NOT STARTED |
+| 2 Remove User mode | 2a COMPLETE. 2b docked workspace: COMPLETE for Explain, Traces, Status. Not built: Data Flow, API Inspector, Architecture, Project Explorer, Debugger views (see Phase 9) |
 | 3 Rust foundation | COMPLETE for this machine (Windows x64). Linux/macOS: CI job added, NOT YET RUN |
 | 4 Rust indexing | not started (3 is done) |
-| 5 Runtime recorder | Node side COMPLETE and verified; browser side NOT STARTED |
-| 6 Browser to backend correlation | server side COMPLETE (traceparent join with a trust rule); browser injection NOT STARTED |
+| 5 Runtime recorder | Node side COMPLETE; browser side COMPLETE for click, fetch, XHR, errors and instrumented app JS (verified in real Chromium) |
+| 6 Browser to backend correlation | COMPLETE for same-origin Node apps: browser click -> fetch -> server route -> service -> repository in ONE trace, verified in real Chromium |
 | 7 Trace storage | in-memory bounded store + ingest API done; SQLite persistence NOT STARTED |
 | 8 Unified harness | not started |
 | 9 Debugger UI | not started |
@@ -76,8 +76,19 @@ instrumented (DB work appears as the spans of the data-access functions); a hard
 observed (listening would change Node's behaviour); the browser has no async context, see the browser design notes below when implemented.
 Not measured yet: recording overhead (Phase 12).
 
+## Phase 2b + browser recorder + Traces workspace (verified in real Chromium)
+widget/trace.js (browser recorder: armed per click, restores everything, no bodies/headers/typed values, traceparent to same origin only, honest parentKnown),
+widget/workspace.js (Traces and Status views, DOM built with textContent only), docked resizable panel (drag, keyboard, persisted, optional push-the-page),
+tabs with arrow-key navigation, trace filter, tree with waterfall and keyboard navigation, step detail with parent/child links, exception throw site,
+source window from the new `source` route (indexed files only, secrets never, symlink escape refused, redacted, stale detection, containing indexed symbol for the
+static cross-check), coverage/gap disclosure, Status from /config + trace stats. Fixes found by tests: Clear wiped instrumentation manifests; list search only saw the root name.
+demo: `npm run demo:traced` (backend instrumented by the preload, frontend JS served instrumented).
+Results: `npm test` 216 pass / 0 fail / 1 skipped; all 8 e2e suites pass (widget 7, devmode 8, knowledge 7, runtime 4, phase2, composer 8, usability 7, workspace 13).
+Known gaps: `explain serve --static` does not yet instrument the user's own frontend JS (only the demo does); no project explorer, data-flow, API inspector,
+architecture or debugger views yet; light/dark tokens reused, no visual regression tests; mobile layout (bottom sheet) not browser-tested.
+
 ## Blockers
 - None for Rust on this machine. The engine has only been built and run on Windows x64.
 
 ## Next exact action
-Commit this. Then the browser recorder (widget): trace a click, inject traceparent into the app's fetch/XHR, serve instrumented frontend JS, post spans, then Phase 9 UI. Then Phase 4 (Rust indexing, JS/TS first, parity tests against the JS indexer), or Phase 2b workspace UI. Order: 4 first, because 2b's panels need real data.
+Commit. Then Phase 7 (SQLite trace persistence + retention + migrations), Phase 8 (unified harness: runtime evidence into answers, citation gate, controlled language), Phase 4 (Rust indexing), 9 remaining views, 10-14 (Rust indexing, JS/TS first, parity tests against the JS indexer), or Phase 2b workspace UI. Order: 4 first, because 2b's panels need real data.

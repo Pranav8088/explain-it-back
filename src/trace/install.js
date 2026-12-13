@@ -22,14 +22,14 @@ import { httpSink } from './sink.js';
  * @param {string[]} [o.propagateHosts] hosts (besides this machine) that may receive the trace id
  * @param {boolean} [o.sourceHooks=true] instrument project source as it loads (false: HTTP-level spans only)
  */
-export function installTracing({ root = process.cwd(), level = 'basic', sampleRate = 1, sinkUrl, token, sink, exclude = [], propagateHosts = [], bufferSize, flushIntervalMs, sourceHooks = true } = {}) {
+export function installTracing({ ignorePaths, root = process.cwd(), level = 'basic', sampleRate = 1, sinkUrl, token, sink, exclude = [], propagateHosts = [], bufferSize, flushIntervalMs, sourceHooks = true } = {}) {
   if (globalThis.__eib) throw new Error('explain-it-back tracing is already installed in this process');
   const context = nodeContext();
   const recorder = createRecorder({ source: 'node', context, level, sampleRate, pid: process.pid, bufferSize, flushIntervalMs, sink: sink || (sinkUrl ? httpSink(sinkUrl, { token }) : undefined) });
   const undo = [];
   globalThis.__eib = recorder;
   undo.push(() => { delete globalThis.__eib; });
-  undo.push(instrumentServers({ recorder, context, http, https }));
+  undo.push(instrumentServers({ recorder, context, http, https, ...(ignorePaths ? { ignorePaths } : {}) }));
   undo.push(instrumentClients({ recorder, propagateHosts, http, https }));
   undo.push(captureProcessErrors({ recorder }));
 
@@ -77,6 +77,7 @@ export function installFromEnv(env = process.env) {
     token: env.EXPLAIN_TRACE_TOKEN || undefined,
     exclude: list(env.EXPLAIN_TRACE_EXCLUDE),
     propagateHosts: list(env.EXPLAIN_TRACE_PROPAGATE),
+    ...(env.EXPLAIN_TRACE_IGNORE !== undefined ? { ignorePaths: list(env.EXPLAIN_TRACE_IGNORE) } : {}),
     bufferSize: num(env.EXPLAIN_TRACE_BUFFER, undefined),
   });
 }

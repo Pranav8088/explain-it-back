@@ -5,9 +5,9 @@
 //   const explain = createExplainHandler({ indexPath: '.explain/index.json', devToken: process.env.EXPLAIN_DEV_TOKEN });
 //   http.createServer(async (req, res) => { if (await explain(req, res)) return; /* your app */ });
 import { readFile } from 'node:fs/promises';
-import { readFileSync, statSync } from 'node:fs';
+import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { timingSafeEqual, createHash } from 'node:crypto';
-import { dirname, join } from 'node:path';
+import { dirname, isAbsolute, join, posix, resolve as resolvePath, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ask, classifyLLMError } from '../src/llm.js';
 import { retrieveForDev, overviewContext } from '../src/retrieve.js';
@@ -17,6 +17,7 @@ import { checkCitations } from '../src/citations.js';
 import { KnowledgeEngine, contextProfile, hasKnowledge, openKnowledge } from '../src/knowledge/index.js';
 import { engineStatus } from '../src/engine/index.js';
 import { createTraceStore } from '../src/trace/store.js';
+import { MAX_FILE_BYTES, SECRET_FILES, contentHash, skipPath } from '../src/indexer/build.js';
 import { configProblemKind, llmFromEnv, llmProblem, providerReadiness, recoveryHintFor } from '../src/provider.js';
 
 export { llmFromEnv, llmProblem };
@@ -34,6 +35,12 @@ const STATIC = {
   'src/escape.js': 'src/escape.js',
   'src/sanitize-path.js': 'src/sanitize-path.js',
   'widget/runtime.js': 'widget/runtime.js',
+  'widget/trace.js': 'widget/trace.js',
+  'widget/workspace.js': 'widget/workspace.js',
+  'src/trace/recorder.js': 'src/trace/recorder.js',
+  'src/trace/ids.js': 'src/trace/ids.js',
+  'src/trace/ring.js': 'src/trace/ring.js',
+  'src/trace/redact.js': 'src/trace/redact.js',
   'widget/explain-widget.css': 'widget/explain-widget.css',
 };
 const STATIC_TYPES = { '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8' };
@@ -44,7 +51,7 @@ const INGEST_PER_MINUTE = 1200;
 // Oversized bodies are read and discarded up to this size so the client gets a clean 413; beyond it, cut off.
 const MAX_DRAIN = 8_000_000;
 const MAX_TRACKED_CLIENTS = 10_000;
-const ROUTE_METHODS = { config: ['GET', 'HEAD'], ask: ['POST'], overview: ['POST'], feedback: ['POST'], knowledge: ['POST'], observe: ['POST'], screen: ['POST'], 'trace/ingest': ['POST'], 'trace/list': ['GET'], 'trace/get': ['GET'], 'trace/coverage': ['GET'], 'trace/clear': ['POST'] };
+const ROUTE_METHODS = { config: ['GET', 'HEAD'], ask: ['POST'], overview: ['POST'], feedback: ['POST'], knowledge: ['POST'], observe: ['POST'], screen: ['POST'], 'trace/ingest': ['POST'], 'trace/list': ['GET'], 'trace/get': ['GET'], 'trace/coverage': ['GET'], 'trace/clear': ['POST'], source: ['GET'] };
 // Developer-only routes that read or write the knowledge graph and need no AI provider.
 const KNOWLEDGE_ROUTES = new Set(['feedback', 'knowledge', 'observe', 'screen']);
 // Lenses answered by the knowledge engine when there is one. Quiz and bug hunting keep their own context.
@@ -147,6 +154,44 @@ async function readBody(req, maxBody = MAX_BODY) {
   try { body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'); } catch { throw httpError(400, 'Body must be JSON.'); }
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw httpError(400, 'Body must be a JSON object.');
   return body;
+}
+
+/**
+ * A window of lines from an INDEXED file, for the source inspector. Never a path the index does not list, never a secret
+ * file, never outside the repository (symlinks included); text is redacted; `stale` says the file changed since indexing.
+ */
+function readSource(root, index, q) {
+  if (!root) throw httpError(503, 'This server does not know the repository root, so it cannot show source.');
+  const file = posix.normalize(String(q.get('file') || '').replace(/\\/g, '/'));
+  if (!file || file === '.' || file.length > 300 || file.includes('\0') || file.startsWith('/') || file.startsWith('..') || /^[A-Za-z]:/.test(file) || isAbsolute(file)) throw httpError(400, 'file must be a relative path inside the repository.');
+  if (skipPath(file) || SECRET_FILES.test(file)) throw httpError(403, 'That file is never shown.');
+  const known = index?.hashes ? Object.hasOwn(index.hashes, file) : (index?.files || []).some((f) => f.path === file);
+  if (!known) throw httpError(404, 'That file is not in the code index. Run: explain index');
+  let abs;
+  try {
+    abs = realpathSync(join(root, file));
+    const real = realpathSync(root);
+    if (abs !== real && !abs.startsWith(real + sep)) throw httpError(403, 'That path leaves the repository.');
+  } catch (e) {
+    if (e.status) throw e;
+    throw httpError(404, 'The file no longer exists. The index is stale: run explain index.');
+  }
+  if (statSync(abs).size > MAX_FILE_BYTES) throw httpError(413, 'That file is too large to show.');
+  const text = readFileSync(abs, 'utf8');
+  const all = text.replace(/\r\n/g, '\n').split('\n');
+  const line = Math.min(Math.max(1, Math.floor(Number(q.get('line')) || 1)), all.length);
+  const ctx = Math.min(Math.max(0, Math.floor(Number(q.get('context') ?? 10))), 40);
+  const startLine = Math.max(1, line - ctx);
+  const endLine = Math.min(all.length, line + ctx);
+  const indexed = index?.hashes?.[file];
+  // The innermost indexed function that contains the line: the STATIC side of "where did this span run".
+  const inside = (index?.symbols || []).filter((s) => s.file === file && s.line <= line && (s.end ?? s.line) >= line).sort((a, b) => (b.line - a.line) || ((a.end ?? a.line) - (b.end ?? b.line)))[0];
+  return {
+    file, line, startLine, endLine, total: all.length,
+    symbol: inside ? { name: inside.name, kind: inside.kind, line: inside.line, end: inside.end ?? inside.line } : null,
+    lines: all.slice(startLine - 1, endLine).map((t, i) => ({ n: startLine + i, text: redact(t) })),
+    stale: indexed ? contentHash(text) !== indexed : null,
+  };
 }
 
 function cleanMessages(messages) {
@@ -259,6 +304,7 @@ export function createExplainHandler(o = {}) {
   // Recorded execution (spans from the instrumented app and from the browser). Bounded, validated on ingest.
   const traces = o.traceStore || createTraceStore();
   const ingestLimiter = createLimiter(maxClients, INGEST_PER_MINUTE);
+  const repoRoot = o.root || (o.indexPath ? dirname(dirname(resolvePath(o.indexPath))) : null);
 
   const corsHeaders = o.cors ? { 'access-control-allow-origin': o.cors, 'access-control-allow-headers': 'content-type, x-explain-dev-token', 'access-control-allow-methods': 'GET, POST, OPTIONS', vary: 'origin' } : {};
   const clientKey = (req) => {
@@ -363,6 +409,12 @@ export function createExplainHandler(o = {}) {
             engine: devUnlocked ? engineStatus() : undefined,
           },
         }, corsHeaders);
+        return true;
+      }
+      if (route === 'source') {
+        if (!checkDev(req, key)) { send(res, 403, { error: devRefusal() }, corsHeaders); return true; }
+        if (ingestLimiter.hit(key) > INGEST_PER_MINUTE) { send(res, 429, { error: 'Too many requests in a minute.' }, corsHeaders); return true; }
+        send(res, 200, readSource(repoRoot, getIndex(), new URL(req.url, 'http://x').searchParams), corsHeaders);
         return true;
       }
       if (route.startsWith('trace/')) {

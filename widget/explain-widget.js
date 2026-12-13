@@ -11,6 +11,8 @@ import { collectPageContext, buildSystemPrompt } from '../src/context.js';
 import { QUIZ_RULES, isQuizRequest, parseQuizCommand, quizStart, quizTurn } from '../src/quiz.js';
 import { renderMarkdown } from '../src/markdown.js';
 import { collectScreen, createRecorder } from './runtime.js';
+import { createBrowserTracer } from './trace.js';
+import { createWorkspace } from './workspace.js';
 
 const SETTINGS_KEY = 'explain-it-back:settings';
 const CHAT_KEY = 'explain-it-back:chat';
@@ -19,6 +21,10 @@ const CHAT_KEY = 'explain-it-back:chat';
 const SECRETS_KEY = 'explain-it-back:secrets';
 // The user's own prompt library (one list with a server, one for page-only use). Absent = the defaults (STARTERS).
 const PROMPTS_KEY = 'explain-it-back:prompts';
+// Where the docked panel sits: width in px, and whether it pushes the page aside instead of covering it.
+const LAYOUT_KEY = 'explain-it-back:layout';
+const DOCK_MIN = 360;
+const DOCK_DEFAULT = 520;
 const QUIZ_LENGTH = 3;
 const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
 // Question lenses fill the message box with an editable question; tools act immediately.
@@ -47,6 +53,7 @@ const ICONS = {
   screen: svg('<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M9 9v11"/>'),
   overview: svg('<rect x="9" y="3" width="6" height="5" rx="1"/><rect x="3" y="16" width="6" height="5" rx="1"/><rect x="15" y="16" width="6" height="5" rx="1"/><path d="M12 8v4M6 16v-2h12v2"/>'),
   check: svg('<path d="m5 12 5 5 9-10"/>'),
+  dock: svg('<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/>'),
   newChat: svg('<rect x="4" y="4" width="16" height="16" rx="3"/><path d="M12 8.5v7M8.5 12h7"/>'),
   edit: svg('<path d="M12 20h8"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>'),
   prompts: svg('<path d="M7 3h10a1 1 0 0 1 1 1v17l-6-4-6 4V4a1 1 0 0 1 1-1z"/>'),
@@ -171,7 +178,9 @@ class ExplainWidget extends HTMLElement {
       <button id="fab" aria-label="Open assistant" aria-expanded="false" aria-controls="panel" title="Ask about this page" hidden>${ICON}<span class="fab-label">Explain</span></button>
       <div id="pick-outline" hidden aria-hidden="true"></div>
       <section id="panel" hidden aria-label="Page assistant" data-state="IDLE">
+        <div id="resize" role="separator" aria-orientation="vertical" aria-label="Resize the panel (arrow keys)" aria-valuemin="${DOCK_MIN}" tabindex="0"></div>
         <header><span>Explain this page</span>
+          <button id="push" type="button" aria-pressed="false" aria-label="Push the page aside" title="Push the page aside instead of covering it">${ICONS.dock}</button>
           <button id="new-chat" aria-label="New chat" title="New chat: clear this conversation">${ICONS.newChat}</button>
           <button id="gear" aria-label="Settings" aria-expanded="false" aria-controls="settings" title="Settings">${ICONS.settings}</button>
           <button id="close" aria-label="Close" title="Close">${ICONS.close}</button></header>
@@ -185,6 +194,12 @@ class ExplainWidget extends HTMLElement {
           <label><input id="speak" class="eib-check" type="checkbox"> Read answers aloud</label>
           <button id="save">Save</button>
         </div>
+        <nav id="views" role="tablist" aria-label="Views" hidden>
+          <button id="tab-explain" role="tab" aria-selected="true" aria-controls="view-explain" type="button">Explain</button>
+          <button id="tab-traces" role="tab" aria-selected="false" aria-controls="view-traces" tabindex="-1" type="button">Traces</button>
+          <button id="tab-status" role="tab" aria-selected="false" aria-controls="view-status" tabindex="-1" type="button">Status</button>
+        </nav>
+        <div id="view-explain" role="tabpanel" aria-labelledby="tab-explain">
         <div id="readiness" hidden role="status" aria-live="polite"></div>
         <div id="lenses" hidden role="toolbar" aria-label="Explain lenses"></div>
         <div id="target" hidden><span id="target-label"></span><button id="target-clear" type="button" aria-label="Clear selected element" title="Clear selection">${ICONS.close}</button></div>
@@ -210,6 +225,34 @@ class ExplainWidget extends HTMLElement {
             <button id="send" class="icon-button icon-button--primary" aria-label="Send" title="Send (Enter)">${ICONS.send}</button>
           </div>
         </footer>
+        </div>
+        <div id="view-traces" role="tabpanel" aria-labelledby="tab-traces" hidden>
+          <div class="tv-bar">
+            <button id="trace-record" type="button" aria-pressed="false" class="tv-primary">Trace a click</button>
+            <button id="trace-refresh" type="button">Refresh</button>
+            <button id="trace-clear" type="button">Clear</button>
+          </div>
+          <p id="trace-note" role="status" hidden></p>
+          <div class="tv-body">
+            <section class="tv-left" aria-label="Traces">
+              <input id="trace-filter" type="search" placeholder="Filter traces (name, request, source)" aria-label="Filter traces" autocomplete="off" spellcheck="false">
+              <ul id="trace-list" role="listbox" aria-label="Recorded traces"></ul>
+              <p id="trace-nomatch" class="empty" hidden>No trace matches this filter.</p>
+              <p id="trace-empty" class="empty">No traces yet. Run your app with <code>explain trace -- node server.js</code>, choose <strong>Trace a click</strong>, then click something on the page.</p>
+              <div id="trace-head" hidden></div>
+              <ul id="trace-tree" role="tree" aria-label="Steps of the selected trace"></ul>
+              <details id="trace-coverage" hidden></details>
+            </section>
+            <section class="tv-right" aria-label="Selected step">
+              <div id="span-detail"></div>
+              <div id="span-source"></div>
+            </section>
+          </div>
+        </div>
+        <div id="view-status" role="tabpanel" aria-labelledby="tab-status" hidden>
+          <div class="tv-bar"><button id="status-refresh" type="button">Refresh</button></div>
+          <div id="status-body"></div>
+        </div>
       </section>`;
     const $ = (id) => root.getElementById(id);
     this.$ = $;
@@ -321,8 +364,14 @@ class ExplainWidget extends HTMLElement {
     this.history = saved.msgs.filter((m) => m.who !== 'err').map((m) => ({ role: m.who === 'user' ? 'user' : 'assistant', content: m.text }));
     if (saved.open) this.#toggle(true);
     if (!saved.msgs.length) this.#welcome();
-    if (this.server) this.#loadConfig();
-    else this.#applyAccess();
+    this.#initLayout();
+    this.#initViews();
+    if (this.server) {
+      const own = new URL(`${this.server}/`, location.href).href;
+      this.tracer = createBrowserTracer({ ingestUrl: `${this.server}/trace/ingest`, headers: () => this.#headers(), exclude: (u) => { try { return new URL(u, location.href).href.startsWith(own); } catch { return false; } } });
+      this.workspace = createWorkspace({ root, server: this.server, headers: () => this.#headers(), config: () => this.config, tracer: this.tracer, host: this });
+      this.#loadConfig();
+    } else this.#applyAccess();
   }
 
   // ---------- state ----------
@@ -359,6 +408,99 @@ class ExplainWidget extends HTMLElement {
     this.#sessionEpoch++;
     this.#abortInFlight();
     this.#cancelTransient();
+    this.workspace?.destroy();
+    this.#releasePush();
+    if (this.#onWindowResize) { window.removeEventListener('resize', this.#onWindowResize); this.#onWindowResize = null; }
+  }
+
+  // ---------- docked panel: views, resizing, push ----------
+  #layout = { width: DOCK_DEFAULT, push: false };
+  #pushRestore = null;
+  #initLayout() {
+    const saved = this.#load(localStorage, LAYOUT_KEY, {});
+    if (Number.isFinite(saved?.width)) this.#layout.width = saved.width;
+    this.#layout.push = !!saved?.push;
+    const sep = this.$('resize');
+    const set = (w, persist) => {
+      const max = Math.max(DOCK_MIN, Math.min(1100, Math.floor(window.innerWidth * 0.9)));
+      this.#layout.width = Math.round(Math.min(max, Math.max(DOCK_MIN, w)));
+      this.$('panel').style.setProperty('--eib-dock-width', `${this.#layout.width}px`);
+      sep.setAttribute('aria-valuenow', String(this.#layout.width));
+      sep.setAttribute('aria-valuemax', String(max));
+      this.#applyPush();
+      if (persist) { try { localStorage.setItem(LAYOUT_KEY, JSON.stringify(this.#layout)); } catch { /* storage may be blocked */ } }
+    };
+    this.setWidth = set;
+    set(this.#layout.width, false);
+    sep.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      sep.setPointerCapture(e.pointerId);
+      const move = (ev) => set(window.innerWidth - ev.clientX, false);
+      const up = () => { sep.removeEventListener('pointermove', move); sep.removeEventListener('pointerup', up); sep.removeEventListener('pointercancel', up); set(this.#layout.width, true); };
+      sep.addEventListener('pointermove', move);
+      sep.addEventListener('pointerup', up);
+      sep.addEventListener('pointercancel', up);
+    });
+    sep.addEventListener('keydown', (e) => {
+      const step = e.shiftKey ? 96 : 24;
+      if (e.key === 'ArrowLeft') set(this.#layout.width + step, true);
+      else if (e.key === 'ArrowRight') set(this.#layout.width - step, true);
+      else if (e.key === 'Home') set(DOCK_MIN, true);
+      else if (e.key === 'End') set(1100, true);
+      else return;
+      e.preventDefault();
+    });
+    const push = this.$('push');
+    push.setAttribute('aria-pressed', String(this.#layout.push));
+    push.onclick = () => {
+      this.#layout.push = !this.#layout.push;
+      push.setAttribute('aria-pressed', String(this.#layout.push));
+      this.#applyPush();
+      try { localStorage.setItem(LAYOUT_KEY, JSON.stringify(this.#layout)); } catch { /* ignore */ }
+    };
+    window.addEventListener('resize', this.#onWindowResize = () => set(this.#layout.width, false));
+  }
+  #onWindowResize = null;
+  /** With push on, the page keeps a right margin as wide as the open panel; otherwise it is left exactly as it was. */
+  #applyPush() {
+    const el = document.documentElement;
+    const wanted = this.#layout.push && !this.$('panel').hidden;
+    if (wanted) {
+      if (this.#pushRestore === null) this.#pushRestore = el.style.marginRight;
+      el.style.marginRight = `${this.#layout.width}px`;
+    } else this.#releasePush();
+  }
+  #releasePush() {
+    if (this.#pushRestore !== null) { document.documentElement.style.marginRight = this.#pushRestore; this.#pushRestore = null; }
+  }
+  #view = 'explain';
+  #initViews() {
+    const tabs = ['explain', 'traces', 'status'];
+    for (const name of tabs) {
+      const tab = this.$(`tab-${name}`);
+      tab.onclick = () => this.#showView(name);
+      tab.onkeydown = (e) => {
+        const i = tabs.indexOf(name);
+        const j = e.key === 'ArrowRight' ? (i + 1) % tabs.length : e.key === 'ArrowLeft' ? (i + tabs.length - 1) % tabs.length : e.key === 'Home' ? 0 : e.key === 'End' ? tabs.length - 1 : -1;
+        if (j < 0) return;
+        e.preventDefault();
+        this.#showView(tabs[j]);
+        this.$(`tab-${tabs[j]}`).focus();
+      };
+    }
+    this.$('views').hidden = !this.server;
+  }
+  #showView(name) {
+    this.#view = name;
+    for (const n of ['explain', 'traces', 'status']) {
+      const on = n === name;
+      this.$(`tab-${n}`).setAttribute('aria-selected', String(on));
+      this.$(`tab-${n}`).tabIndex = on ? 0 : -1;
+      this.$(`view-${n}`).hidden = !on;
+    }
+    if (name === 'traces') this.workspace?.refresh();
+    if (name === 'status') { this.#loadConfig().then(() => this.workspace?.renderStatus()); }
+    if (name === 'explain') this.$('input').focus();
   }
   #syncState() {
     const panel = this.$('panel');
@@ -380,6 +522,7 @@ class ExplainWidget extends HTMLElement {
   #cancelTransient() {
     this.#stopPick();
     this.recorder?.cancel();
+    this.workspace?.cancel();
     this.#stopListening();
     this.#syncState();
   }
@@ -549,6 +692,7 @@ class ExplainWidget extends HTMLElement {
     }
     this.$('panel').hidden = !open;
     this.$('fab').setAttribute('aria-expanded', String(!!open));
+    this.#applyPush();
     if (open) this.$('input').focus();
     this.#syncState();
     this.#persist();

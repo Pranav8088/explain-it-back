@@ -8,15 +8,17 @@ import { KnowledgeEngine, openKnowledge } from '../../src/knowledge/index.js';
 import { createHashEmbedder } from '../../src/knowledge/embed.js';
 import { detectProviders, loadEnvFiles, providerReadiness, runProviderOnboarding } from '../../src/provider.js';
 import { createShopServer } from './server/app.js';
+import { instrument } from '../../src/trace/instrument.js';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
 const repoRoot = resolve(root, '../..');
 
 /**
- * @param {object} [o] askFn replaces the AI call (used by the e2e tests); devToken switches access to "token";
+ * @param {object} [o] trace: true serves the frontend JS instrumented, so a recorded click shows its handlers.
+ *                     askFn replaces the AI call (used by the e2e tests); devToken switches access to "token";
  *                     knowledge: false uses only the JSON index (the knowledge graph needs Node >= 22.5).
  */
-export async function startDemo({ port = 4173, askFn, devToken, knowledge = KnowledgeEngine.available(), llm, liveCheck } = {}) {
+export async function startDemo({ port = 4173, askFn, devToken, knowledge = KnowledgeEngine.available(), llm, liveCheck, trace = false } = {}) {
   const index = buildIndex(root);
   let engine = null;
   if (knowledge) {
@@ -26,6 +28,7 @@ export async function startDemo({ port = 4173, askFn, devToken, knowledge = Know
   }
   const explain = createExplainHandler({
     index,
+    root,
     knowledge: engine || false,
     askFn,
     dev: devToken ? 'token' : 'open',
@@ -34,7 +37,8 @@ export async function startDemo({ port = 4173, askFn, devToken, knowledge = Know
     ...(llm !== undefined ? { llm } : {}),
     ...(liveCheck !== undefined ? { liveCheck } : {}),
   });
-  const server = createShopServer({ extra: explain });
+  const transform = trace ? (rel, text) => instrument(text, rel).code : undefined;
+  const server = createShopServer({ extra: explain, transform });
   await new Promise((ok) => server.listen(port, '127.0.0.1', ok));
   server.on('close', () => engine?.close());
   return { server, index, engine, url: `http://127.0.0.1:${server.address().port}/` };
