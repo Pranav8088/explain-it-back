@@ -31,7 +31,7 @@ const logText = (page) => page.evaluate(() => document.querySelector('explain-wi
     await page.goto(url);
     await shadow(page, '#fab').click();
     await shadow(page, '#readiness').waitFor({ state: 'visible' });
-    assert.match(await shadow(page, '#readiness').innerText(), /AI: not configured/);
+    assert.match(await shadow(page, '#readiness').innerText(), /No AI configured/);
 
     // Asking a question or starting a quiz when AI is unconfigured explains clearly without firing doomed /ask calls.
     await shadow(page, '#input').fill('how does checkout work?');

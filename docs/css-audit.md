@@ -115,3 +115,22 @@ no duplication).
 - Computed styles in Chromium: launcher `rgb(79, 70, 229)` (= `#4f46e5`, the original brand colour); dark panel
   `rgb(17, 24, 39)`; phone panel spans the viewport.
 - `grep "style=\|\.style\." widget/explain-widget.js`: only the picker geometry custom properties remain.
+
+## 5. Visual redesign: "the trace notebook" (after user feedback)
+
+Feedback: the first design (Tailwind-default indigo, solid purple header, a dozen pill buttons, pastel badges, chat
+bubbles) read as generic, machine-made UI. The token system made a full re-skin a stylesheet change; the structure,
+ids and classes stayed the same.
+
+- **Direction:** a precise engineering tool (an editor's inspector crossed with a notebook), not a consumer chat bubble.
+- **Palette:** neutral paper and ink (`#FFFFFF`, `#F5F6F8`, `#1C2127`, graphite `#5B6470`, rules `#DCE0E5`), one
+  steel-blue accent `#2F5D8A`; status is coloured ink (green `#1F6F4A`, amber `#94580A`, red `#B42318`), never pastel
+  pills. Dark: `#16191D` / `#1E2227` / `#E6E8EB`, accent `#8DB1D9`.
+- **Type:** system UI at a dense 13.5px; monospace only for real code (paths, lines, the selected element). No web
+  fonts: an embedded widget must not call a font server.
+- **Structure:** neutral header with a segmented User/Dev switch and quiet icon buttons; lenses as editor tabs with an
+  underline; tools as icon buttons with tooltips; questions as prompt lines (›), answers as document text; one composer
+  field with an ink Send; a labelled launcher ("Explain").
+- **The one expressive element:** the evidence trace, a rail through the flow's stages, each mark showing how it is
+  known (filled = verified, half = inferred, hollow = missing).
+- Host pages can still re-theme everything through the same `--eib-*` tokens (tested in `knowledge.e2e.mjs`).

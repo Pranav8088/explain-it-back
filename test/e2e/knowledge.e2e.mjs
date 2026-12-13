@@ -26,7 +26,11 @@ try {
   assert.equal(await shadow(page, '#fab').getAttribute('aria-expanded'), 'false');
   // Styling comes from the stylesheet (tokens), not inline styles.
   const bg = await page.evaluate(() => getComputedStyle(document.querySelector('explain-widget').shadowRoot.getElementById('fab')).backgroundColor);
-  assert.equal(bg, 'rgb(79, 70, 229)', 'brand colour from --eib-color-accent');
+  assert.equal(bg, 'rgb(28, 33, 39)', 'launcher ink comes from the --eib-color-fg token (#1c2127)');
+  // A host page can re-theme it through the tokens alone.
+  await page.evaluate(() => document.querySelector('explain-widget').style.setProperty('--eib-color-fg', '#0f766e'));
+  assert.equal(await page.evaluate(() => getComputedStyle(document.querySelector('explain-widget').shadowRoot.getElementById('fab')).backgroundColor), 'rgb(15, 118, 110)');
+  await page.evaluate(() => document.querySelector('explain-widget').style.removeProperty('--eib-color-fg'));
   await shadow(page, '#fab').click();
   assert.equal(await shadow(page, '#fab').getAttribute('aria-expanded'), 'true');
   await shadow(page, '#mode-dev').click();
@@ -73,7 +77,7 @@ try {
   await page.evaluate(() => document.querySelector('explain-widget').setAttribute('theme', 'dark'));
   await shadow(page, '#fab').click();
   const panelBg = await page.evaluate(() => getComputedStyle(document.querySelector('explain-widget').shadowRoot.getElementById('panel')).backgroundColor);
-  assert.equal(panelBg, 'rgb(17, 24, 39)');
+  assert.equal(panelBg, 'rgb(22, 25, 29)', 'dark surface token #16191d');
 
   // Small screens: the panel becomes a full-width sheet.
   await page.setViewportSize({ width: 375, height: 700 });

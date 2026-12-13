@@ -23,9 +23,16 @@ const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
 // Question lenses fill the message box with an editable question; tools act immediately.
 const ASK_LENSES = [
   ['explain', 'Explain'], ['what', 'What'], ['how', 'How'], ['why', 'Why'], ['design', 'Design'],
-  ['improve', 'Improve'], ['bugs', 'Find bugs'], ['flow', 'Trace flow'],
+  ['improve', 'Improve'], ['bugs', 'Bugs'], ['flow', 'Flow'],
 ];
-const TOOL_LENSES = [['overview', 'Architecture'], ['quiz', 'Quiz me'], ['record', 'Record a click'], ['screen', 'Map this screen']];
+// What each lens asks, for its tooltip.
+const LENS_TITLE = {
+  explain: 'Explain it: what, how, why, design, improvements', what: 'What it does', how: 'How it works, step by step',
+  why: 'Why it is built this way', design: 'Design and engineering decisions', improve: 'How to make it better',
+  bugs: 'Find bugs in it and the code it runs', flow: 'Trace the full flow, end to end',
+};
+// Quiz lives in the composer (its own button), so it is not repeated here.
+const TOOL_LENSES = [['overview', 'Architecture overview'], ['record', 'Record a click'], ['screen', 'Map this screen']];
 // Line icons (24px grid, stroke = currentColor, so they follow the theme). Constant markup only: never built from data.
 const svg = (body) => `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">${body}</svg>`;
 const ICONS = {
@@ -152,7 +159,7 @@ class ExplainWidget extends HTMLElement {
     const root = this.attachShadow({ mode: 'open' });
     root.innerHTML = `
       <link rel="stylesheet" href="${STYLESHEET}">
-      <button id="fab" aria-label="Open assistant" aria-expanded="false" aria-controls="panel" title="Ask about this page" hidden>${ICON}</button>
+      <button id="fab" aria-label="Open assistant" aria-expanded="false" aria-controls="panel" title="Ask about this page" hidden>${ICON}<span class="fab-label">Explain</span></button>
       <div id="pick-outline" hidden aria-hidden="true"></div>
       <section id="panel" hidden aria-label="Page assistant" data-state="IDLE">
         <header><span>Explain this</span>
@@ -254,11 +261,11 @@ class ExplainWidget extends HTMLElement {
     for (const lbl of root.querySelectorAll('[data-server]')) lbl.hidden = !this.server;
     for (const [group, list] of [['Ask', ASK_LENSES], ['Tools', TOOL_LENSES]]) {
       const g = document.createElement('div');
-      g.className = 'lens-group';
+      g.className = `lens-group lens-group--${group.toLowerCase()}`;
       g.setAttribute('role', 'group');
       g.setAttribute('aria-label', group === 'Ask' ? 'Ask with a lens (editable before sending)' : 'Tools');
       const title = document.createElement('span');
-      title.className = 'lens-group__title';
+      title.className = 'lens-group__title visually-hidden';
       title.textContent = group;
       g.append(title);
       for (const [lens, label] of list) {
@@ -266,8 +273,8 @@ class ExplainWidget extends HTMLElement {
         b.type = 'button';
         b.textContent = label;
         b.dataset.lens = lens;
-        if (TOOL_ICON[lens]) { b.textContent = ''; b.append(iconNode(TOOL_ICON[lens]), Object.assign(document.createElement('span'), { textContent: label })); }
-        if (group === 'Ask') { b.setAttribute('aria-pressed', 'false'); b.title = `Write a "${label}" question you can edit before sending`; }
+        if (TOOL_ICON[lens]) { b.textContent = ''; b.title = label; b.setAttribute('aria-label', label); b.append(iconNode(TOOL_ICON[lens]), Object.assign(document.createElement('span'), { className: 'visually-hidden', textContent: label })); }
+        if (group === 'Ask') { b.setAttribute('aria-pressed', 'false'); b.title = `${LENS_TITLE[lens]} (writes a question you can edit before sending)`; }
         b.onclick = () => this.#runLens(lens);
         g.append(b);
       }
@@ -484,11 +491,11 @@ class ExplainWidget extends HTMLElement {
     const pname = r.providerName || r.provider;
     const label = pname ? `${pname}${r.model ? ` (${r.model})` : ''}` : 'none';
     if (r.status === 'ready') {
-      el.textContent = `AI: ready · ${label}`;
+      el.textContent = `${label} ready`;
     } else if (r.status === 'configured') {
-      el.textContent = `AI: configured · ${label} (not yet tested)`;
+      el.textContent = `${label} configured, not tested yet`;
     } else if (r.status === 'not_configured') {
-      el.textContent = 'AI: not configured — offline features (navigation, Map this screen, Record a click) still work.';
+      el.textContent = 'No AI configured. Navigation, Map this screen and Record a click still work.';
     } else {
       el.textContent = `AI ${r.status}: ${r.message}${r.hint ? ` ${r.hint}` : ''}`;
     }
@@ -610,14 +617,16 @@ class ExplainWidget extends HTMLElement {
     if (ev.citations) head.append(badge(ev.citations.status, `citations: ${ev.citations.valid}/${ev.citations.total}`));
     if (head.childNodes.length) box.append(head);
     if (ev.coverage?.stages?.length) {
-      const row = el('div', 'evidence-row');
-      row.append(el('span', null, 'Flow:'));
+      // The trace: each stage of the flow on a rail, with how it is known.
+      const trace = el('ol', 'trace');
+      trace.setAttribute('aria-label', 'How the flow was traced');
       for (const s of ev.coverage.stages.filter((x) => x.status !== 'not_applicable')) {
-        const b = badge(s.status, `${s.label}: ${STATUS_LABEL[s.status] || s.status}`);
-        if (s.note) b.title = s.note;
-        row.append(b);
+        const li = el('li', `trace-step trace-step--${s.status}`);
+        li.append(el('span', 'trace-label', s.label), el('span', 'trace-status', `: ${STATUS_LABEL[s.status] || s.status}`));
+        if (s.note) li.title = s.note;
+        trace.append(li);
       }
-      box.append(row);
+      box.append(trace);
     }
     // Citations that do not point at the evidence are shown as unverified, never as sources.
     const bad = (ev.citations?.list || []).filter((c) => c.status !== 'valid');
@@ -1097,7 +1106,7 @@ class ExplainWidget extends HTMLElement {
       const d = this.#currentElement();
       if (this.mode === 'dev') {
         const label = d.text ? ` "${d.text.slice(0, 60)}"` : d.id ? ` #${d.id}` : '';
-        this.#say('bot', `Selected <${d.tag}>${label}. Choose a lens above (Explain, What, How, Why, Design, Improve, Trace flow) or ask a question.`);
+        this.#say('bot', `Selected <${d.tag}>${label}. Choose a lens above to write an editable question, or type your own.`);
         this.$('lenses').querySelector('button')?.focus();
         return;
       }
