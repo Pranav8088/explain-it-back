@@ -168,6 +168,7 @@ export function cmdServe({ indexPath, port = 4500, host = '127.0.0.1', dev, devT
     if (!serveStatic) return res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' }).end('Not found. The assistant API is under /explain.');
     await serveStatic(req, res);
   });
+  server.on('close', () => handler.close()); // flush and release the trace database
   return new Promise((ok, fail) => {
     // Only failures to start are turned into a rejection; once listening, server errors are not swallowed.
     const startFailed = (e) => fail(e.code === 'EADDRINUSE' ? new Error(`Port ${port} on ${host} is already in use. Pick another with --port.`) : e);

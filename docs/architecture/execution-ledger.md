@@ -17,7 +17,7 @@ Branch: `release/0.4.0-validation`. No pushes, no publishing. Owner decisions ar
 | 4 Rust indexing | not started (3 is done) |
 | 5 Runtime recorder | Node side COMPLETE; browser side COMPLETE for click, fetch, XHR, errors and instrumented app JS (verified in real Chromium) |
 | 6 Browser to backend correlation | COMPLETE for same-origin Node apps: browser click -> fetch -> server route -> service -> repository in ONE trace, verified in real Chromium |
-| 7 Trace storage | in-memory bounded store + ingest API done; SQLite persistence NOT STARTED |
+| 7 Trace storage | COMPLETE for traces: durable SQLite (.explain/traces.db), retention, migrations, recovery, atomic batches, stale-evidence flag. NOT done: vector retrieval over runtime evidence; span<->knowledge-graph entity linking at read time (spans carry file:line; the source route returns the containing indexed symbol, the graph itself is not queried) |
 | 8 Unified harness | not started |
 | 9 Debugger UI | not started |
 | 10 Skills evaluation | not started |
@@ -87,8 +87,18 @@ Results: `npm test` 216 pass / 0 fail / 1 skipped; all 8 e2e suites pass (widget
 Known gaps: `explain serve --static` does not yet instrument the user's own frontend JS (only the demo does); no project explorer, data-flow, API inspector,
 architecture or debugger views yet; light/dark tokens reused, no visual regression tests; mobile layout (bottom sheet) not browser-tested.
 
+## Phase 7: durable trace storage (verified)
+`src/trace/sqlite-store.js` (traces.db: traces, spans, manifests; WAL; one transaction per batch; quick_check on open; corrupt or newer-schema file moved aside
+with a timestamp, never deleted, and reported; retention by age / trace count / total spans, env EXPLAIN_TRACE_RETENTION_DAYS / _MAX_SPANS / _MAX_TRACES; file mode 600 where
+supported), `src/trace/open.js` (durable next to the index, memory fallback with a warning). Why a separate file from knowledge.db: the graph is derived and rebuildable;
+recordings are not. Stale evidence: each span stores the file's content hash at recording time; when the index is rebuilt and the file differs, the span is reported stale
+(API: span.stale, trace.staleSpans; UI: marker and warning). The same behavioural contract is run against both stores. Server closes the DB on shutdown.
+Also fixed: openDatabase leaked a handle when a file was not a database (broke moving it aside on Windows).
+Results: `npm test` 234 pass / 0 fail / 1 skipped (trace-store 18 new). workspace e2e 13/13.
+Not done: no vector/semantic index over traces (vector retrieval stays on the code and docs, as the design says: vectors never prove execution).
+
 ## Blockers
 - None for Rust on this machine. The engine has only been built and run on Windows x64.
 
 ## Next exact action
-Commit. Then Phase 7 (SQLite trace persistence + retention + migrations), Phase 8 (unified harness: runtime evidence into answers, citation gate, controlled language), Phase 4 (Rust indexing), 9 remaining views, 10-14 (Rust indexing, JS/TS first, parity tests against the JS indexer), or Phase 2b workspace UI. Order: 4 first, because 2b's panels need real data.
+Commit. Then Phase 8 (unified harness: runtime evidence into answers, citation gate, controlled language), Phase 4 (Rust indexing), 9 remaining views, 10-14 (Rust indexing, JS/TS first, parity tests against the JS indexer), or Phase 2b workspace UI. Order: 4 first, because 2b's panels need real data.

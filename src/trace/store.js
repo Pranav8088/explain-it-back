@@ -7,7 +7,7 @@ import { validateManifest, validateSpan } from './schema.js';
 const MAX_BATCH = 2000;
 const END = (s) => s.t0 + s.durMs;
 
-export function createTraceStore({ maxSpans = 100_000, maxSpansPerTrace = 5000, maxManifests = 2000 } = {}) {
+export function createTraceStore({ maxSpans = 100_000, maxSpansPerTrace = 5000, maxManifests = 2000, hashes = () => undefined } = {}) {
   const traces = new Map(); // traceId -> {id, spans: Map(spanId -> span), seen, truncated}
   const manifests = new Map(); // `${source}:${file}` -> manifest
   let total = 0;
@@ -64,7 +64,9 @@ export function createTraceStore({ maxSpans = 100_000, maxSpansPerTrace = 5000, 
         t.seen = Date.now();
         if (t.spans.has(s.spanId)) { accepted++; continue; } // a re-sent batch: idempotent
         if (t.spans.size >= maxSpansPerTrace) { t.truncated++; reject('trace is full'); continue; }
-        t.spans.set(s.spanId, s);
+        // Remember what the file looked like when this ran, so evidence about code that has since changed is flagged stale.
+        const h = s.file ? (hashes() || {})[s.file] : undefined;
+        t.spans.set(s.spanId, h ? { ...s, _fileHash: h } : s);
         total++;
         accepted++;
       }
@@ -81,7 +83,8 @@ export function createTraceStore({ maxSpans = 100_000, maxSpansPerTrace = 5000, 
     get(traceId) {
       const t = traces.get(traceId);
       if (!t) return null;
-      const spans = [...t.spans.values()].sort((a, b) => a.t0 - b.t0 || END(a) - END(b));
+      const current = hashes() || null;
+      const spans = [...t.spans.values()].sort((a, b) => a.t0 - b.t0 || END(a) - END(b)).map(({ _fileHash, ...s }) => (_fileHash && current && s.file ? { ...s, stale: current[s.file] !== _fileHash } : s));
       const ids = new Set(spans.map((s) => s.spanId));
       const nodes = new Map(spans.map((s) => [s.spanId, { ...s, children: [] }]));
       const roots = [];
@@ -89,7 +92,7 @@ export function createTraceStore({ maxSpans = 100_000, maxSpansPerTrace = 5000, 
         if (n.parentId && ids.has(n.parentId)) nodes.get(n.parentId).children.push(n);
         else roots.push(Object.assign(n, n.parentId ? { orphan: true } : {}));
       }
-      return { ...summarize(t), roots, spansFlat: spans };
+      return { ...summarize(t), staleSpans: spans.filter((s) => s.stale).length, roots, spansFlat: spans };
     },
 
     coverage() {
@@ -103,6 +106,7 @@ export function createTraceStore({ maxSpans = 100_000, maxSpansPerTrace = 5000, 
       return { cleared: n };
     },
 
-    stats: () => ({ traces: traces.size, spans: total, evicted, manifests: manifests.size }),
+    stats: () => ({ traces: traces.size, spans: total, evicted, manifests: manifests.size, durable: false }),
+    close() {},
   };
 }

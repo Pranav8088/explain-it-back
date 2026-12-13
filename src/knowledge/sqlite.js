@@ -38,8 +38,14 @@ export function openDatabase(path) {
   const m = loadSqlite();
   if (!m) throw new Error(unavailableReason());
   const db = new m.DatabaseSync(path);
-  // WAL: readers (the server) keep seeing the last committed generation while the indexer writes the next one.
-  db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000; PRAGMA temp_store = MEMORY;');
+  try {
+    // WAL: readers (the server) keep seeing the last committed generation while the indexer writes the next one.
+    db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000; PRAGMA temp_store = MEMORY;');
+  } catch (e) {
+    // A file that is not a database: release the handle, or the caller could not move the file aside (Windows locks it).
+    try { db.close(); } catch { /* already closed */ }
+    throw e;
+  }
   return db;
 }
 

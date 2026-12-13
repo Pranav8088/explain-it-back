@@ -16,7 +16,7 @@ import { redact, redactPrompt } from '../src/redact.js';
 import { checkCitations } from '../src/citations.js';
 import { KnowledgeEngine, contextProfile, hasKnowledge, openKnowledge } from '../src/knowledge/index.js';
 import { engineStatus } from '../src/engine/index.js';
-import { createTraceStore } from '../src/trace/store.js';
+import { defaultTracePath, openTraceStore } from '../src/trace/open.js';
 import { MAX_FILE_BYTES, SECRET_FILES, contentHash, skipPath } from '../src/indexer/build.js';
 import { configProblemKind, llmFromEnv, llmProblem, providerReadiness, recoveryHintFor } from '../src/provider.js';
 
@@ -302,7 +302,12 @@ export function createExplainHandler(o = {}) {
   };
   const profile = o.profile || contextProfile(llm || {});
   // Recorded execution (spans from the instrumented app and from the browser). Bounded, validated on ingest.
-  const traces = o.traceStore || createTraceStore();
+  // With an index on disk, traces are durable (.explain/traces.db). traceDb: false keeps them in memory only.
+  const traces = o.traceStore || openTraceStore({
+    path: o.traceDb === false ? null : o.traceDb || defaultTracePath(o.indexPath),
+    hashes: () => { try { return getIndex()?.hashes; } catch { return undefined; } },
+    warn: (m, e) => logError(m, e),
+  });
   const ingestLimiter = createLimiter(maxClients, INGEST_PER_MINUTE);
   const repoRoot = o.root || (o.indexPath ? dirname(dirname(resolvePath(o.indexPath))) : null);
 
@@ -359,7 +364,7 @@ export function createExplainHandler(o = {}) {
     };
   };
 
-  return async function handle(req, res) {
+  const handle = async function handle(req, res) {
     let pathname;
     try {
       pathname = new URL(req.url, 'http://x').pathname;
@@ -534,4 +539,7 @@ export function createExplainHandler(o = {}) {
       return true;
     }
   };
+  /** Releases the trace database. Safe to call more than once. */
+  handle.close = () => traces.close?.();
+  return handle;
 }

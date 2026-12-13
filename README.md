@@ -159,7 +159,7 @@ How it works, and what it does not do:
 - **No values by default.** `basic` records names, places, timing and errors. `detailed` adds the *shape* of arguments and results (types, lengths, key names). `values` is an explicit opt-in that also records scalar values, with secrets, tokens, emails and long numbers replaced.
 - The browser's trace id travels in a standard `traceparent` header, only to the same origin. The server only believes an incoming trace id from this machine; a request from anywhere else, or through a proxy, gets a fresh trace.
 - **Supported:** Node.js (and its `http`, `https`, `fetch`), JavaScript. **Not yet:** TypeScript source, JSX, other languages, database drivers (database work shows as the data-access functions), `unhandledRejection`. In the browser, only synchronous nesting has a real call-stack parent; work after an `await` is attached to the click by timing and marked.
-- Recorded traces are kept in memory (bounded, newest kept). Instrumenting your own frontend JavaScript is automatic with `explain serve --static` is NOT done yet; the demo does it (`npm run demo:traced`).
+- Recorded traces are kept in memory (bounded, newest kept). Serving your own frontend JavaScript instrumented is not automatic yet: today only the demo does it (`npm run demo:traced`); the browser recorder still records the click, its requests and errors for any app.
 
 ## The workspace
 

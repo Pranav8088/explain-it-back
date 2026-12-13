@@ -142,6 +142,7 @@ export function createWorkspace({ root, server, headers, config, tracer, host })
     head.replaceChildren(h('strong', null, t.name), h('span', null, `${ms(t.durMs)} · ${t.spans} spans · ${t.sources.join(' + ')}`));
     if (t.errors) head.append(h('span', 'tr-err', `${t.errors} with errors`));
     if (t.truncated) head.append(h('span', 'tr-err', `${t.truncated} spans dropped (trace is full)`));
+    if (t.staleSpans) head.append(h('span', 'tr-stale', `${t.staleSpans} step${t.staleSpans === 1 ? '' : 's'} recorded against code that has since changed`));
   }
 
   function renderTree() {
@@ -161,6 +162,7 @@ export function createWorkspace({ root, server, headers, config, tracer, host })
       name.title = n.name;
       const kind = h('span', `sp-kind sp-kind--${n.kind.replace('.', '-')}`, KIND_LABEL[n.kind] || n.kind);
       const flag = (n.orphan || n.parentKnown === false) ? h('span', 'sp-flag', '◦') : null;
+      if (n.stale) li.dataset.stale = 'true';
       if (flag) flag.title = n.orphan ? 'Its parent was not recorded (for example it ran in a part of the app that is not instrumented)' : 'Attached to this click by timing, not by a call stack link';
       const dur = h('span', 'sp-dur', ms(n.durMs));
       const bar = h('span', 'sp-bar');
@@ -214,6 +216,7 @@ export function createWorkspace({ root, server, headers, config, tracer, host })
     if (n.attrs?.['http.status'] !== undefined) add('HTTP status', n.attrs['http.status']);
     if (n.attrs?.requestId) add('Request id', n.attrs.requestId);
     box.append(dl);
+    if (n.stale) box.append(h('p', 'warn', 'The code in this file changed after this step was recorded. Its line number may no longer point at the same code. Record it again to be sure.'));
     const parent = rows.find((r) => r.n.spanId === n.parentId);
     const kids = rows.filter((r) => r.n.parentId === n.spanId);
     const rel = h('div', 'sd-rel');
@@ -365,7 +368,7 @@ export function createWorkspace({ root, server, headers, config, tracer, host })
     row('Rust engine', eng?.state === 'ready' ? 'ok' : eng?.available ? 'warn' : 'warn', eng ? (eng.available ? `${eng.state}${eng.version ? ` v${eng.version}` : ''} (${eng.source})` : `not in use: ${eng.reason}. The JavaScript implementation runs instead.`) : 'unknown');
     try {
       const { stats } = await api('trace/list?limit=1', {}, 'status');
-      row('Recorded traces', stats.traces ? 'ok' : 'warn', `${stats.traces} traces, ${stats.spans} spans in memory${stats.evicted ? `, ${stats.evicted} evicted (the store is bounded)` : ''}`);
+      row('Recorded traces', stats.recovered ? 'warn' : stats.traces ? 'ok' : 'warn', `${stats.traces} traces, ${stats.spans} spans, ${stats.durable ? 'saved on disk (.explain/traces.db)' : 'in memory only: lost when the server stops'}${stats.evicted ? `, ${stats.evicted} removed by retention` : ''}${stats.recovered ? `. The previous database was ${stats.recovered.reason}; it was kept aside and a new one started` : ''}`);
       const cov = (await api('trace/coverage', {}, 'status2')).files;
       const nodeFiles = cov.filter((f) => f.source === 'node');
       row('Instrumentation', nodeFiles.length ? 'ok' : 'warn', nodeFiles.length ? `${nodeFiles.reduce((a, f) => a + f.functions.length, 0)} server functions in ${nodeFiles.filter((f) => f.functions.length).length} files` : 'no instrumented app has reported in. Start it with: explain trace -- node server.js');
