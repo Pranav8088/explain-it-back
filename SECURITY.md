@@ -1,9 +1,9 @@
 # Security
 
-Explain It Back is a local developer tool. It reads your repository, records your app's execution, and (only with your approval) sends redacted excerpts to an AI provider you configure. This document describes what it does and does not protect. It is **not** a security certification and has had no independent audit.
+toki is a local developer tool. It reads your repository, records your app's execution, and (only with your approval) sends redacted excerpts to an AI provider you configure. This document describes what it does and does not protect. It is **not** a security certification and has had no independent audit.
 
 ## Reporting a vulnerability
-Please report privately to the maintainers through GitHub's "Report a vulnerability" (Security tab) on the project repository, not in a public issue. Include the version (`npm ls explain-it-back`), what you did and what happened.
+Please report privately to the maintainers through GitHub's "Report a vulnerability" (Security tab) on the project repository, not in a public issue. Include the version (`npm ls toki`), what you did and what happened.
 
 ## What leaves your machine
 - **Only** model requests to the provider you configured, and **only after you approve** (consent is per provider and host, and revocable). A provider on this machine (localhost/private network) is not external and needs no consent.

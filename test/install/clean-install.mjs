@@ -24,9 +24,9 @@ console.log(`packed ${files.length} files, ${(packOut[0].size / 1024).toFixed(0)
 const project = mkdtempSync(join(tmpdir(), 'eib-install-'));
 writeFileSync(join(project, 'package.json'), JSON.stringify({ name: 'victim', version: '1.0.0', private: true }));
 sh(npm, ['install', tgz, '--no-audit', '--no-fund', '--ignore-scripts'], { cwd: project, stdio: 'pipe' });
-const pkg = join(project, 'node_modules', 'explain-it-back');
+const pkg = join(project, 'node_modules', 'toki');
 assert.ok(existsSync(join(pkg, 'cli', 'explain.js')));
-const bin = join(project, 'node_modules', 'explain-it-back', 'cli', 'explain.js');
+const bin = join(project, 'node_modules', 'toki', 'cli', 'explain.js');
 assert.match(sh(process.execPath, [bin, '--help']), /explain trace/);
 
 // An app of the user's, an index, and doctor: the engine must be found in the PACKAGE and verified.

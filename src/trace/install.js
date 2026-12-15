@@ -1,5 +1,5 @@
 // Turns tracing on in THIS process: recorder, HTTP instrumentation, source instrumentation for CJS and ESM.
-// `node --import explain-it-back/trace app.js` does this from the environment (see register.js).
+// `node --import toki/trace app.js` does this from the environment (see register.js).
 import http from 'node:http';
 import https from 'node:https';
 import Module from 'node:module';
@@ -23,7 +23,7 @@ import { httpSink } from './sink.js';
  * @param {boolean} [o.sourceHooks=true] instrument project source as it loads (false: HTTP-level spans only)
  */
 export function installTracing({ ignorePaths, root = process.cwd(), level = 'basic', sampleRate = 1, sinkUrl, token, sink, exclude = [], propagateHosts = [], bufferSize, flushIntervalMs, sourceHooks = true } = {}) {
-  if (globalThis.__eib) throw new Error('explain-it-back tracing is already installed in this process');
+  if (globalThis.__eib) throw new Error('toki tracing is already installed in this process');
   const context = nodeContext();
   const recorder = createRecorder({ source: 'node', context, level, sampleRate, pid: process.pid, bufferSize, flushIntervalMs, sink: sink || (sinkUrl ? httpSink(sinkUrl, { token }) : undefined) });
   const undo = [];

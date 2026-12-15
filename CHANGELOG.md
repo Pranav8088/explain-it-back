@@ -4,6 +4,9 @@
 
 First public release candidate. Publish under the `next` tag; promote to `latest` after real-world use.
 
+### Renamed
+The project is now **toki** (package `toki`, command `toki`). The `explain` and `explain-it-back` commands still work. The npm name `toki` is already used by an unrelated package: choose a free name before publishing.
+
 ### Added
 - **Investigate → fix → verify.** `explain investigate` ranks the likely cause of a failure from a recorded trace (no AI needed). `explain fix propose|show|apply|rollback` and `explain verify` apply a fix you approve and compare your test results before and after. The Traces view has a **Likely cause** panel and a **Propose a fix (AI)** flow with a diff, **Apply and run tests**, and **Roll back**.
 - **AI consent.** Nothing is sent to an external AI provider until you approve it, per provider and scope (this question, this session, this project). Preview shows the redacted request. Revocation is immediate. A model on this machine needs no consent.

@@ -1,7 +1,7 @@
-// The explain-it-back server: holds the AI key, searches the code index, answers the widget.
+// The toki server: holds the AI key, searches the code index, answers the widget.
 // Use it standalone (`explain serve`) or mount the handler in your own Node server:
 //
-//   import { createExplainHandler } from 'explain-it-back/server';
+//   import { createExplainHandler } from 'toki/server';
 //   const explain = createExplainHandler({ indexPath: '.explain/index.json', devToken: process.env.EXPLAIN_DEV_TOKEN });
 //   http.createServer(async (req, res) => { if (await explain(req, res)) return; /* your app */ });
 import { readFile } from 'node:fs/promises';
@@ -307,7 +307,7 @@ export function createExplainHandler(o = {}) {
       const dir = o.indexPath ? dirname(o.indexPath) : null;
       if (dir && KnowledgeEngine.available() && hasKnowledge(dir)) engine = openKnowledge({ dir, root: o.root || dirname(dir) });
     } catch (e) {
-      try { logError('explain-it-back: the knowledge graph could not be opened; using the JSON index', e); } catch { /* ignore */ }
+      try { logError('toki: the knowledge graph could not be opened; using the JSON index', e); } catch { /* ignore */ }
     }
     return engine;
   };
@@ -656,10 +656,10 @@ export function createExplainHandler(o = {}) {
       // Expected failures carry a status and a message meant for the user. Anything else is a bug in this server:
       // log it, and do not blame the AI provider or leak internals.
       if (!e.status) {
-        try { logError('explain-it-back: unexpected error while handling a request', e); } catch { /* a broken logger must not take the request down */ }
+        try { logError('toki: unexpected error while handling a request', e); } catch { /* a broken logger must not take the request down */ }
       }
       send(res, e.status || 500, {
-        error: e.status ? redact(String(e.message || '')) : 'Internal error in the explain-it-back server. The details are in its log.',
+        error: e.status ? redact(String(e.message || '')) : 'Internal error in the toki server. The details are in its log.',
         ...(e.status && e.kind ? { kind: e.kind } : {}),
       }, corsHeaders);
       return true;

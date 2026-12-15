@@ -1,12 +1,12 @@
-# explain-it-back
+# toki (時)
 
 **Understand, debug and verify a codebase. Install it, open your project, index it, investigate, fix, verify.**
 
-Explain It Back reads your repository, records what your app actually does when it runs, and shows the real path: **button → handler → API → route → service → database**, with `file:line` evidence for every claim. When something fails, it ranks the likely cause from the recording. With your own AI key it can also explain code, review AI-written code, and propose a fix that **you** approve and that is **verified by your own tests**.
+toki reads your repository, records what your app actually does when it runs, and shows the real path: **button → handler → API → route → service → database**, with `file:line` evidence for every claim. When something fails, it ranks the likely cause from the recording. With your own AI key it can also explain code, review AI-written code, and propose a fix that **you** approve and that is **verified by your own tests**.
 
 It works **without an AI key and offline**: indexing, call and route maps, recorded execution traces, source inspection, the likely-cause ranking, and applying and verifying a fix you wrote yourself. AI adds explanations and proposed fixes. Nothing is sent to an AI provider until you approve it.
 
-> Status: release candidate (`0.5.0-rc.0`). Install with `npm install --save-dev explain-it-back@next`.
+> Status: release candidate (`0.5.0-rc.0`). Install with `npm install --save-dev toki@next`.
 
 Every result says how it is known: **observed** (it ran and was recorded), **inferred** (a judgement from what was observed), or **unverified** (nothing has checked it yet).
 
@@ -14,8 +14,8 @@ Every result says how it is known: **observed** (it ran and was recorded), **inf
 
 | Step | What you do | Needs AI? |
 |---|---|---|
-| Install | `npm install --save-dev explain-it-back@next` | no |
-| Open project | `npx explain-it-back init` (indexes, creates a developer token) | no |
+| Install | `npm install --save-dev toki@next` | no |
+| Open project | `npx toki init` (indexes, creates a developer token) | no |
 | Index | `npx explain index` | no |
 | Investigate | `npx explain trace -- node server.js`, use the app, open **Traces** | no |
 | Understand | the **Likely cause** panel, the call tree, the source inspector; **Explain** to ask questions | questions: yes |
@@ -49,7 +49,7 @@ One-click **lenses**: **Explain** · **What** · **How** · **Why** · **Design*
 ## Try it in 1 minute
 
 ```bash
-git clone <this repo> && cd explain-it-back
+git clone <this repo> && cd toki
 export ANTHROPIC_API_KEY=...        # or OPENAI_API_KEY, or OPENAI_BASE_URL for a local model
 npm run demo                        # http://localhost:4173
 ```
@@ -61,7 +61,7 @@ Open the chat bubble, click the target (select) button, then click **Subscribe**
 In your project (any language; Node 20+ is the only requirement):
 
 ```bash
-npm install --save-dev explain-it-back && npx explain-it-back init
+npm install --save-dev toki && npx toki init
 ```
 
 `init` does everything:
@@ -79,7 +79,7 @@ Zero runtime npm dependencies. The package includes a prebuilt Rust engine for t
 **1. Index your repo** (any language; takes seconds):
 
 ```bash
-npx explain-it-back index            # writes .explain/index.json  (--graphify for a tree-sitter map)
+npx toki index            # writes .explain/index.json  (--graphify for a tree-sitter map)
 ```
 
 It records:
@@ -94,13 +94,13 @@ Secret files (`.env`, keys) are skipped and inline secrets are redacted. Re-run 
 **2. Run the assistant server** (it holds the AI key, so the key never reaches the browser; it uses the dev token `init` saved):
 
 ```bash
-npx explain-it-back serve --port 4500 --cors https://your-app.com
+npx toki serve --port 4500 --cors https://your-app.com
 ```
 
 Or mount it inside your own Node server:
 
 ```js
-import { createExplainHandler } from 'explain-it-back/server';
+import { createExplainHandler } from 'toki/server';
 const explain = createExplainHandler({ indexPath: '.explain/index.json', devToken: process.env.EXPLAIN_DEV_TOKEN });
 http.createServer(async (req, res) => { if (await explain(req, res)) return; /* your app */ });
 ```
@@ -127,7 +127,7 @@ explain src/app.ts --quiz                      # "explain it back": you answer, 
 npm test 2>&1 | explain --stdin                # explain a failing command
 ```
 
-Add `--dry-run` to any of them to see exactly what would be sent to the AI. (After `npm install`, `npx explain …` works in the project; install globally with `npm i -g explain-it-back` to type just `explain`.)
+Add `--dry-run` to any of them to see exactly what would be sent to the AI. (After `npm install`, `npx toki …` (or `npx explain …`) works in the project; install globally with `npm i -g toki` to type just `toki`.)
 
 ## Bug hunting
 
@@ -217,11 +217,11 @@ Two lenses in the widget connect what is on screen to what the running app reall
 
 ## graphify: a more precise code map (optional, recommended)
 
-[graphify](https://github.com/Graphify-Labs/graphify) parses code with tree-sitter into a knowledge graph. It runs locally, with no LLM, and every edge is tagged **EXTRACTED** (read from the source) or **INFERRED**. explain-it-back merges it into its own index:
+[graphify](https://github.com/Graphify-Labs/graphify) parses code with tree-sitter into a knowledge graph. It runs locally, with no LLM, and every edge is tagged **EXTRACTED** (read from the source) or **INFERRED**. toki merges it into its own index:
 
 ```bash
 pip install graphifyy
-npx explain-it-back index --graphify     # or just `init`: it uses graphify automatically when installed
+npx toki index --graphify     # or just `init`: it uses graphify automatically when installed
 ```
 
 An existing `.graphify/graph.json` or `graphify-out/graph.json` in the repo is picked up automatically. What it adds:

@@ -1,4 +1,4 @@
-// What Explain It Back keeps on disk, how to export an investigation, and how to delete it all.
+// What toki keeps on disk, how to export an investigation, and how to delete it all.
 // Everything lives in <project>/.explain. Nothing is kept anywhere else and nothing is uploaded.
 import { existsSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';

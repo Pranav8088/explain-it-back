@@ -98,7 +98,7 @@ export function migrateCode(db) {
 export function migrateMemory(db) {
   db.exec('CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)');
   const v = Number(db.prepare("SELECT value FROM meta WHERE key = 'schema_version'").get()?.value || 0);
-  if (v > MEMORY_SCHEMA_VERSION) throw new Error(`memory.db was written by a newer explain-it-back (schema ${v}); upgrade the package.`);
+  if (v > MEMORY_SCHEMA_VERSION) throw new Error(`memory.db was written by a newer toki (schema ${v}); upgrade the package.`);
   db.exec(MEMORY_SCHEMA);
   // v1 -> v2: the observations table (created above by IF NOT EXISTS); nothing to move.
   db.prepare("INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?)").run(String(MEMORY_SCHEMA_VERSION));

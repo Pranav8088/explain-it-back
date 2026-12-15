@@ -1,10 +1,11 @@
 {
-  "name": "explain-it-back",
+  "name": "toki",
   "version": "0.5.0-rc.0",
   "description": "Understand, debug and verify a codebase: index it, record what actually runs, rank the likely cause of a failure, and (with your own AI key) propose a fix you approve and verify with your tests. Works without an AI key. Nothing leaves your machine without your consent.",
   "type": "module",
   "license": "MIT",
   "bin": {
+    "toki": "cli/explain.js",
     "explain": "cli/explain.js",
     "explain-it-back": "cli/explain.js"
   },

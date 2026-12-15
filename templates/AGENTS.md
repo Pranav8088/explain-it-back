@@ -1,4 +1,4 @@
-<!-- explain-it-back: paste this section into your repo's AGENTS.md (or CLAUDE.md, .cursorrules, copilot-instructions.md). -->
+<!-- toki: paste this section into your repo's AGENTS.md (or CLAUDE.md, .cursorrules, copilot-instructions.md). -->
 
 ## Leave a "why note" with every change
 
