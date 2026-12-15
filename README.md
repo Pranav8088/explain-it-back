@@ -100,7 +100,7 @@ explain src/app.ts --quiz                      # "explain it back": you answer, 
 npm test 2>&1 | explain --stdin                # explain a failing command
 ```
 
-Add `--dry-run` to any of them to see exactly what would be sent to the AI. (After `npm install`, `npx toki …` (or `npx explain …`) works in the project; install globally with `npm i -g explain-it-back` to type just `explain`.)
+Add `--dry-run` to any of them to see exactly what would be sent to the AI. (After `npm install`, `npx toki …` (or `npx explain …`) works in the project; install globally with `npm i -g toki` to type just `toki`.)
 
 ## Bug hunting
 
