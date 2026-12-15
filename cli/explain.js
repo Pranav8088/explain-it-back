@@ -253,7 +253,7 @@ async function main() {
     const server = await cmdServe({ indexPath: values.index, port: intOption(values, 'port', { min: 0, max: 65535 }), host: values.host, dev: values.dev, devToken: values['dev-token'] || process.env.EXPLAIN_DEV_TOKEN, cors: values.cors, staticDir: values.static });
     // Ctrl+C / a process manager: stop taking new requests, let the ones in flight finish, then exit.
     const stop = () => {
-      console.log('explain-it-back: shutting down…');
+      console.log('toki: shutting down…');
       server.close(() => process.exit(0));
       server.closeIdleConnections();
       setTimeout(() => { server.closeAllConnections(); process.exit(0); }, 10_000).unref();

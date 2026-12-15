@@ -1,4 +1,4 @@
-// Starts the shop: serves public/, the JSON API, and the explain-it-back assistant.
+// Starts the shop: serves public/, the JSON API, and the toki assistant.
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize } from 'node:path';

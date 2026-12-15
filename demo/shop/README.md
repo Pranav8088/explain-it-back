@@ -1,6 +1,6 @@
 # Demo Shop
 
-A tiny online shop used to try explain-it-back. Visitors can subscribe to the Pro plan and add items to a cart.
+A tiny online shop used to try toki. Visitors can subscribe to the Pro plan and add items to a cart.
 
 ## How it is built
 - `public/` is a plain HTML + JS frontend (no framework).

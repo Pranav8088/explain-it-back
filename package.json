@@ -1,10 +1,11 @@
 {
-  "name": "explain-it-back",
+  "name": "toki",
   "version": "0.4.0",
   "description": "Open-source on-screen assistant that explains how your app works: click anything to trace it from UI to handler, API, backend and database, and learn what, how, why, the design decisions and how to improve it. Any language. User and developer modes, quiz mode, bring your own AI (incl. local models).",
   "type": "module",
   "license": "MIT",
   "bin": {
+    "toki": "cli/explain.js",
     "explain": "cli/explain.js",
     "explain-it-back": "cli/explain.js"
   },
