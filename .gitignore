@@ -7,3 +7,14 @@ node_modules/
 *.tgz
 engine/target/
 engine/bin/
+
+.npmrc
+.claude/
+.graphify/
+graphify-out/
+coverage/
+*.db
+*.db-wal
+*.db-shm
+.DS_Store
+Thumbs.db

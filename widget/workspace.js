@@ -39,7 +39,7 @@ export function flatten(trace) {
  * @param {{record: Function, cancel: Function, active: boolean}} o.tracer  the browser recorder
  * @param {Element} o.host                        the widget element (clicks inside it are not "the app")
  */
-export function createWorkspace({ root, server, headers, config, tracer, host }) {
+export function createWorkspace({ root, server, headers, config, reloadConfig = async () => {}, tracer, host }) {
   const $ = (id) => root.getElementById(id);
   let traces = [];
   let current = null; // the open trace {…, roots, spansFlat}
@@ -360,6 +360,19 @@ export function createWorkspace({ root, server, headers, config, tracer, host })
     row('Server', 'ok', `reachable at ${server}`);
     row('Access', cfg.unlocked ? 'ok' : 'bad', cfg.unlocked ? `unlocked (${cfg.access})` : cfg.access === 'off' ? 'off on this server' : 'locked: enter the developer token');
     if (!cfg.unlocked) return;
+    const co = rd.consent;
+    if (co) {
+      const p = co.provider;
+      if (!co.enforced) row('AI data sharing', 'warn', 'This server decides where requests go (a host-supplied gateway); the tool does not ask you first.');
+      else if (p.local) row('AI data sharing', 'ok', `provider on this machine (${p.host}): nothing leaves it`);
+      else if (co.status.granted) {
+        row('AI data sharing', 'warn', `allowed (${co.status.scope}${co.status.grantedAt ? `, since ${clock(co.status.grantedAt)}` : ''}): your questions and the code and recordings selected for them go to ${p.name} (${p.host}).`);
+        const b = h('button', 'linkish', 'Revoke');
+        b.type = 'button';
+        b.onclick = async () => { try { await api('consent/revoke', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ provider: p.id }) }, 'mutate'); await reloadConfig(); await renderStatus(); } catch (e) { note(`Could not revoke: ${e.message}`, 'error'); } };
+        box.lastChild.append(b);
+      } else row('AI data sharing', 'ok', `not allowed: nothing is sent to ${p.name} (${p.host}) until you approve a question.`);
+    }
     const ai = rd.ai || {};
     row('AI provider', ai.status === 'ready' ? 'ok' : ai.status === 'configured' ? 'warn' : 'bad', ai.status === 'ready' ? `${ai.providerName || ai.provider} (${ai.model}) ready` : ai.status === 'configured' ? `${ai.providerName || ai.provider} configured, not tested yet` : `${ai.status || 'unknown'}${ai.message ? `: ${ai.message}` : ''}`);
     row('Code index', rd.index?.ready ? 'ok' : 'bad', rd.index?.ready ? `${rd.index.files ?? '?'} files, ${rd.index.symbols ?? '?'} symbols` : 'none. Run: explain index');
@@ -397,6 +410,8 @@ export function createWorkspace({ root, server, headers, config, tracer, host })
     refresh, renderStatus, traceClick, openTrace,
     cancel() { abortAll(); tracer.cancel(); },
     get recording() { return recording; },
+    /** The trace open in the Traces view, if any: the Explain view can base an answer on it. */
+    get openTraceId() { return current?.traceId || null; },
     destroy() { destroyed = true; abortAll(); tracer.cancel(); },
   };
 }

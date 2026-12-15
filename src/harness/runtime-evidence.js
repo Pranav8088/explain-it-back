@@ -8,6 +8,7 @@
 // not used here: what ran is a fact from the recorder, not a guess from text.
 import { escapeTags } from '../escape.js';
 import { classifyQuery } from './classify.js';
+import { classifyFunction } from '../trace/states.js';
 
 const MAX_REFS = 40;
 const words = (s) => String(s || '').toLowerCase().match(/[a-z0-9_]{3,}/g) || [];
@@ -127,12 +128,8 @@ export function buildRuntimeEvidence({ store, question, items = [], element, len
     const key = `${n.file}#${n.name}`;
     if (seen.has(key)) continue;
     seen.add(key);
-    const hit = spans.find((s) => s.fn === n.name && s.file && (s.file === n.file || n.file.endsWith(`/${s.file}`) || s.file.endsWith(`/${n.file}`)));
-    if (hit) { states.push({ ...n, state: 'observed', ref: refOf.get(hit.spanId) || null }); continue; }
-    const m = manifests.find((x) => x.file === n.file || n.file.endsWith(`/${x.file}`) || x.file.endsWith(`/${n.file}`));
-    if (!m) states.push({ ...n, state: 'unknown', why: 'no instrumentation report for this file' });
-    else if (m.functions.some((f) => f.name === n.name)) states.push({ ...n, state: 'not_run' });
-    else states.push({ ...n, state: 'not_instrumented', why: m.skipped.find((s) => s.name === n.name)?.reason || m.whole || 'not among the instrumented functions' });
+    const c = classifyFunction(n, spans, manifests);
+    states.push({ ...n, state: c.state, ...(c.span ? { ref: refOf.get(c.span.spanId) || null } : {}), ...(c.why ? { why: c.why } : {}) });
   }
   const label = { observed: 'OBSERVED', not_run: 'INSTRUMENTED BUT NOT EXECUTED in this trace', not_instrumented: 'NOT INSTRUMENTED (cannot tell)', unknown: 'UNKNOWN (no instrumentation report)' };
   const stateLines = states.slice(0, 30).map((s) => escapeTags(`${s.qname || s.name} ${s.file}:${s.line} — ${label[s.state]}${s.ref ? ` [${s.ref}]` : ''}${s.why ? ` (${s.why})` : ''}`));

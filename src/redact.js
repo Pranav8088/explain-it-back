@@ -19,6 +19,9 @@ const PEM = /-----BEGIN ((?:[A-Z0-9]{1,20} ){0,4})PRIVATE KEY( BLOCK)?-----([\s\
 const DSN = /\b([a-z][a-z0-9+.-]{1,20}:\/\/)([^\s:@/'"`<>]{1,128}):([^\s@/'"`<>]{1,256})@/gi;
 const JWT = /\beyJ[A-Za-z0-9_-]{8,2000}\.eyJ[A-Za-z0-9_-]{8,4000}\.[A-Za-z0-9_-]{8,2000}/g;
 const AUTH_HEADER = /\b(Bearer|Basic|Token)([ \t]{1,4})([A-Za-z0-9\-._~+/]{16,2000}=*)/g;
+// HTTP headers that carry credentials, whatever their value looks like (a short session id is still a credential).
+const COOKIE_HEADER = /\b((?:Set-)?Cookie)([ \t]{0,4}:[ \t]{0,4})([^\r\n]{1,4000})/gi;
+const CRED_HEADER = /\b(Authorization|Proxy-Authorization|X-Api-Key|X-Auth-Token|X-Access-Token|X-Csrf-Token|X-Xsrf-Token)([ \t]{0,4}:[ \t]{0,4})([^\r\n]{3,1000})/gi;
 const AZURE = /\b(AccountKey|SharedAccessKey|AccessKey)=([A-Za-z0-9+/]{20,200}={0,2})/g;
 const URL_SIGNATURE = /([?&](?:sig|signature|X-Amz-Signature|token|access_token|api_key|apikey|key)=)([A-Za-z0-9%+/=._-]{16,1000})/gi;
 
@@ -46,6 +49,9 @@ const QUOTED_KV = /([A-Za-z_$][\w$.-]{0,80})(["']?[ \t]{0,10}(?:=>|:=|[:=])[ \t]
 // key=value / key: value on its own line (.env, YAML, INI, shell), when the key names a secret.
 const BARE_KV = /^([ \t]{0,40}(?:export[ \t]+)?)([A-Za-z_][\w.-]{0,80})([ \t]{0,10}[:=][ \t]{0,10})([^\s'"`#]{8,500})[ \t]*$/gm;
 
+// key=value in the middle of a line (a pasted log line, a command, a query string): `password=hunter2 user=ana`.
+const INLINE_KV = /(?<![\w.-])([A-Za-z_][\w.-]{0,60})(=)([^\s&;,'"`<>\\]{6,300})/g;
+
 const SECRET_WORDS = new Set(['password', 'passwd', 'pwd', 'passphrase', 'secret', 'token', 'apikey', 'credential', 'credentials', 'dsn']);
 const SECRET_PAIRS = [['api', 'key'], ['access', 'key'], ['private', 'key'], ['secret', 'key'], ['signing', 'key'], ['encryption', 'key'], ['client', 'secret'], ['auth', 'key'], ['master', 'key'], ['account', 'key']];
 
@@ -53,7 +59,18 @@ const SECRET_PAIRS = [['api', 'key'], ['access', 'key'], ['private', 'key'], ['s
 const ABOUT_WORDS = new Set(['header', 'headers', 'field', 'fields', 'label', 'labels', 'name', 'names', 'type', 'types', 'url', 'uri', 'path', 'endpoint', 'param', 'params', 'input', 'selector', 'placeholder', 'hint', 'prompt', 'prefix', 'pattern', 'regex', 'length', 'min', 'max', 'env', 'var', 'column', 'id', 'policy', 'rules', 'message', 'error', 'expiry', 'expires', 'ttl', 'route', 'cookie']);
 
 /** Does a variable/config name refer to a secret? Word-based, so `tokenizer` or `tokens` do not count. */
+// Field names the developer declared sensitive (EXPLAIN_SENSITIVE_FIELDS, or the server's `sensitiveFields` option), e.g. ssn, customer_pin.
+const CUSTOM_NAMES = new Set();
+const squash = (n) => String(n).toLowerCase().replace(/[^a-z0-9]/g, '');
+/** Adds (or with `replace`, replaces) developer-declared sensitive field names. Matching ignores case and separators: `customer_pin` also covers `customerPin`. */
+export function registerSensitiveNames(names, { replace = false } = {}) {
+  if (replace) CUSTOM_NAMES.clear();
+  for (const n of names || []) { const s = squash(n); if (s.length >= 2) CUSTOM_NAMES.add(s); }
+  return CUSTOM_NAMES.size;
+}
+
 export function isSecretName(name) {
+  if (CUSTOM_NAMES.size && CUSTOM_NAMES.has(squash(name))) return true;
   const words = String(name).replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
   if (words.some((w) => ABOUT_WORDS.has(w))) return false;
   if (words.some((w) => SECRET_WORDS.has(w))) return true;
@@ -86,12 +103,22 @@ export function redactSecrets(text) {
   out = out.replace(PEM, (m, kind, block, body, end) => hit(`-----BEGIN ${kind}PRIVATE KEY${block || ''}-----${body.replace(/[^\r\n]+/g, REDACTED)}${end}`));
   out = out.replace(DSN, (m, scheme, user, pass) => (pass === REDACTED ? m : hit(`${scheme}${user}:${REDACTED}@`)));
   out = out.replace(JWT, () => hit(REDACTED));
+  out = out.replace(COOKIE_HEADER, (m, name, sep, value) => (value.includes(REDACTED) && !/=[^\s;=]{1,}/.test(value.replace(/=\[REDACTED\]/g, '')) ? m : hit(`${name}${sep}${value.replace(/(^|;\s*)([^=;\s]{1,100})=([^;]*)/g, (mm, lead, k, v) => (v === REDACTED ? mm : `${lead}${k}=${REDACTED}`))}`)));
+  out = out.replace(CRED_HEADER, (m, name, sep, value) => (value.trim() === REDACTED || /^(Bearer|Basic|Token)\s+\[REDACTED\]$/.test(value.trim()) || /\$\{|\{\{|<%|^[A-Za-z_$][\w.$]*\(.*\)[;,]?$/.test(value.trim()) ? m : hit(`${name}${sep}${REDACTED}`)));
   out = out.replace(AUTH_HEADER, (m, kind, space) => hit(`${kind}${space}${REDACTED}`));
   out = out.replace(AZURE, (m, key) => hit(`${key}=${REDACTED}`));
   out = out.replace(URL_SIGNATURE, (m, key) => hit(`${key}${REDACTED}`));
   for (const re of PREFIXED) out = out.replace(re, () => hit(REDACTED));
   out = out.replace(QUOTED_KV, (m, key, sep, q, value) => (isSecretName(key) && secretValue(value) ? hit(`${key}${sep}${q}${REDACTED}${q}`) : m));
+  out = out.replace(INLINE_KV, (m, key, sep, value) => (isSecretName(key) && bareSecretValue(value) ? hit(`${key}${sep}${REDACTED}`) : m));
   out = out.replace(BARE_KV, (m, lead, key, sep, value) => (isSecretName(key) && bareSecretValue(value) ? hit(`${lead}${key}${sep}${REDACTED}`) : m));
+  if (CUSTOM_NAMES.size) {
+    // Declared sensitive: masked whatever the value's length or shape.
+    const declared = (k) => CUSTOM_NAMES.has(squash(k));
+    out = out.replace(/([A-Za-z_$][\w$.-]{0,80})("?'?[ \t]{0,10}(?:=>|:=|[:=])[ \t]{0,10})(["'`])([^"'`\r\n]{1,500}?)\3/g, (m, key, sep, q, value) => (declared(key) && value !== REDACTED ? hit(`${key}${sep}${q}${REDACTED}${q}`) : m));
+    out = out.replace(/^([ \t]{0,40}(?:export[ \t]+)?)([A-Za-z_][\w.-]{0,80})([ \t]{0,10}[:=][ \t]{0,10})([^\r\n#"'`]{1,500}?)[ \t]*$/gm, (m, lead, key, sep, value) => (declared(key) && value !== REDACTED ? hit(`${lead}${key}${sep}${REDACTED}`) : m));
+    out = out.replace(/(["'])([A-Za-z_$][\w$.-]{0,80})\1([ \t]{0,10}:[ \t]{0,10})(-?\d[\d.]{0,40})\b/g, (m, q, key, sep) => (declared(key) ? hit(`${q}${key}${q}${sep}"${REDACTED}"`) : m));
+  }
   out = out.replace(BASE64_LINE, (m, lead) => hit(`${lead}${REDACTED}`));
   return { text: out, count };
 }

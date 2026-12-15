@@ -12,7 +12,8 @@ import { fileURLToPath } from 'node:url';
 import { ask, classifyLLMError } from '../src/llm.js';
 import { retrieveForDev, overviewContext } from '../src/retrieve.js';
 import { LENSES, devSystemPrompt, overviewSystemPrompt } from '../src/prompts.js';
-import { redact, redactPrompt } from '../src/redact.js';
+import { redact, redactPrompt, redactSecrets, registerSensitiveNames } from '../src/redact.js';
+import { ConsentRequired, createConsentStore, disclosure, providerIdentity, summarizePayload } from '../src/consent.js';
 import { checkCitations } from '../src/citations.js';
 import { KnowledgeEngine, contextProfile, hasKnowledge, openKnowledge } from '../src/knowledge/index.js';
 import { engineStatus } from '../src/engine/index.js';
@@ -53,12 +54,15 @@ const INGEST_PER_MINUTE = 1200;
 // Oversized bodies are read and discarded up to this size so the client gets a clean 413; beyond it, cut off.
 const MAX_DRAIN = 8_000_000;
 const MAX_TRACKED_CLIENTS = 10_000;
-const ROUTE_METHODS = { config: ['GET', 'HEAD'], ask: ['POST'], overview: ['POST'], feedback: ['POST'], knowledge: ['POST'], observe: ['POST'], screen: ['POST'], 'trace/ingest': ['POST'], 'trace/list': ['GET'], 'trace/get': ['GET'], 'trace/coverage': ['GET'], 'trace/clear': ['POST'], source: ['GET'] };
+const ROUTE_METHODS = { config: ['GET', 'HEAD'], ask: ['POST'], overview: ['POST'], feedback: ['POST'], knowledge: ['POST'], observe: ['POST'], screen: ['POST'], 'trace/ingest': ['POST'], 'trace/list': ['GET'], 'trace/get': ['GET'], 'trace/coverage': ['GET'], 'trace/clear': ['POST'], source: ['GET'], consent: ['GET'], 'consent/preview': ['POST'], 'consent/grant': ['POST'], 'consent/revoke': ['POST'] };
 // Developer-only routes that read or write the knowledge graph and need no AI provider.
 const KNOWLEDGE_ROUTES = new Set(['feedback', 'knowledge', 'observe', 'screen']);
 // Lenses answered by the knowledge engine when there is one. Quiz and bug hunting keep their own context.
 const ENGINE_LENSES = new Set(['explain', 'what', 'how', 'why', 'design', 'improve', 'flow']);
 const REPORTS = new Set(['status', 'missing', 'uncertain', 'unindexed', 'unexplained', 'stale']);
+
+/** Thrown by the model caller in preview mode: the request that WOULD have been sent, captured instead of sent. */
+class PreviewCaptured extends Error { constructor(payload, redactions) { super('preview'); this.payload = payload; this.redactions = redactions; } }
 
 const httpError = (status, message) => Object.assign(new Error(message), { status });
 const own = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
@@ -312,6 +316,12 @@ export function createExplainHandler(o = {}) {
   });
   const ingestLimiter = createLimiter(maxClients, INGEST_PER_MINUTE);
   const harness = createHarness({ traces });
+  // Consent: nothing goes to an external AI provider until the developer has said yes to THAT provider.
+  // A host that supplies its own askFn (a gateway, a test double) and no provider is in charge of its own destination, unless it asks for enforcement.
+  const consent = o.consent === false ? null : (o.consent && typeof o.consent === 'object' ? o.consent : createConsentStore({ dir: o.indexPath ? dirname(resolvePath(o.indexPath)) : null }));
+  const identity = providerIdentity(llm);
+  const enforceConsent = !!consent && (o.consentRequired === true || (o.consentRequired !== false && (typeof o.consent === 'object' || !(o.askFn && !llm))));
+  if (Array.isArray(o.sensitiveFields)) registerSensitiveNames(o.sensitiveFields);
   const repoRoot = o.root || (o.indexPath ? dirname(dirname(resolvePath(o.indexPath))) : null);
 
   const corsHeaders = o.cors ? { 'access-control-allow-origin': o.cors, 'access-control-allow-headers': 'content-type, x-explain-dev-token', 'access-control-allow-methods': 'GET, POST, OPTIONS', vary: 'origin' } : {};
@@ -340,10 +350,17 @@ export function createExplainHandler(o = {}) {
   // Every model call goes through here, so a custom askFn (gateway, test double) also only ever sees redacted text.
   // One caller per request: if the browser goes away, its model call is cancelled instead of running (and billing)
   // to the end for nobody.
-  const modelCaller = (res) => {
+  const modelCaller = (res, ctx = {}) => {
     const ctrl = new AbortController();
     res.once('close', () => { if (!res.writableEnded) ctrl.abort(); });
     return async (args) => {
+      if (ctx.preview) {
+        // Preview: capture what would be sent, after redaction, and send nothing.
+        const n = redactSecrets(args.system).count + (args.messages || []).reduce((a, m) => a + redactSecrets(m?.content).count, 0);
+        throw new PreviewCaptured(redactPrompt(args), n);
+      }
+      // Checked before EVERY model call (a repair call is a second call): revocation takes effect immediately.
+      if (enforceConsent) consent.authorize(identity, { ticket: ctx.ticket });
       try {
         const result = await askFn({ ...redactPrompt(args), signal: ctrl.signal });
         lastLiveCheck = { ok: true, status: 'ready' };
@@ -380,9 +397,10 @@ export function createExplainHandler(o = {}) {
     }
     if (pathname !== base && !pathname.startsWith(base + '/')) return false;
     const route = pathname.slice(base.length + 1);
+    const ctx = { ticket: undefined, preview: false };
     try {
       const key = clientKey(req);
-      const callModel = modelCaller(res);
+      const callModel = modelCaller(res, ctx);
       const allowed = own(STATIC, route) ? ['GET', 'HEAD'] : own(ROUTE_METHODS, route) ? ROUTE_METHODS[route] : null;
       if (!allowed) { send(res, 404, { error: 'Not found.' }, corsHeaders); return true; }
       if (req.method === 'OPTIONS') { res.writeHead(204, { ...corsHeaders, allow: [...allowed, 'OPTIONS'].join(', ') }).end(); return true; }
@@ -413,6 +431,7 @@ export function createExplainHandler(o = {}) {
             ai: aiReadiness,
             index: { ready: !!ix, ...(devUnlocked && ix?.stats ? { files: ix.stats.files, symbols: ix.stats.symbols } : {}) },
             knowledge: { ready: !!eng, available: KnowledgeEngine.available() },
+            consent: devUnlocked ? { enforced: enforceConsent, provider: { id: identity.id, name: identity.name, host: identity.host, local: identity.local }, status: consent ? consent.status(identity) : { required: false, granted: true, scope: 'host' } } : undefined,
             // Where the Rust engine stands, for the status panel. The reason can name a local path: unlocked callers only.
             engine: devUnlocked ? engineStatus() : undefined,
           },
@@ -423,6 +442,19 @@ export function createExplainHandler(o = {}) {
         if (!checkDev(req, key)) { send(res, 403, { error: devRefusal() }, corsHeaders); return true; }
         if (ingestLimiter.hit(key) > INGEST_PER_MINUTE) { send(res, 429, { error: 'Too many requests in a minute.' }, corsHeaders); return true; }
         send(res, 200, readSource(repoRoot, getIndex(), new URL(req.url, 'http://x').searchParams), corsHeaders);
+        return true;
+      }
+      if (route === 'consent' || route === 'consent/grant' || route === 'consent/revoke') {
+        if (!checkDev(req, key)) { send(res, 403, { error: devRefusal() }, corsHeaders); return true; }
+        const view = () => ({ provider: { id: identity.id, name: identity.name, host: identity.host, local: identity.local, model: identity.model }, status: consent ? consent.status(identity) : { required: false, granted: true, scope: 'host' }, enforced: enforceConsent, disclosure: disclosure(identity), grants: consent ? consent.list() : [] });
+        if (route === 'consent') { send(res, 200, view(), corsHeaders); return true; }
+        const b = await readBody(req);
+        if (!consent) throw httpError(400, 'Consent is managed by the host application on this server.');
+        if (b.provider !== identity.id) throw httpError(409, `Consent must name the provider it is for (${identity.id}); the server's provider may have changed. Reload and try again.`);
+        if (route === 'consent/grant') {
+          if (b.confirm !== true) throw httpError(400, 'Consent must be confirmed explicitly (confirm: true).');
+          send(res, 200, { ...consent.grant(identity, b.scope), ...view() }, corsHeaders);
+        } else send(res, 200, { ...consent.revoke(b.all === true ? null : identity), ...view() }, corsHeaders);
         return true;
       }
       if (route.startsWith('trace/')) {
@@ -457,6 +489,8 @@ export function createExplainHandler(o = {}) {
       const body = await readBody(req);
       // Every route past this point reads the repository, so every one needs developer access.
       if (!checkDev(req, key)) { send(res, 403, { error: devRefusal() }, corsHeaders); return true; }
+      ctx.ticket = typeof body.consentTicket === 'string' ? body.consentTicket.slice(0, 64) : undefined;
+      ctx.preview = route === 'consent/preview';
       const ix = getIndex();
       const page = cleanPage(body.page);
 
@@ -493,7 +527,7 @@ export function createExplainHandler(o = {}) {
         return true;
       }
 
-      if (route === 'overview') {
+      if (route === 'overview' || (ctx.preview && body.target === 'overview')) {
         if (!ix) throw httpError(503, 'No code index. Run: explain index');
         const { context, sources } = overviewContext(ix);
         const text = await callModel({ system: overviewSystemPrompt({ context }), messages: [{ role: 'user', content: 'Give me the architecture overview.' }], maxTokens: 2000 });
@@ -541,6 +575,14 @@ export function createExplainHandler(o = {}) {
       send(res, 200, { text, sources, lens, citations, evidence: { citations: checked, gate, recording: prepared ? (prepared.runtime.used ? { used: true, trace: prepared.runtime.trace } : { used: false, reason: prepared.runtime.reason }) : undefined } }, corsHeaders);
       return true;
     } catch (e) {
+      if (e instanceof PreviewCaptured) {
+        send(res, 200, { preview: { provider: { name: identity.name, host: identity.host, local: identity.local, model: identity.model }, disclosure: disclosure(identity), ...summarizePayload(e.payload, e.redactions), payload: { system: String(e.payload.system || '').slice(0, 200_000), messages: (e.payload.messages || []).map((m) => ({ role: m.role, content: String(m.content || '').slice(0, 50_000) })) } } }, corsHeaders);
+        return true;
+      }
+      if (e instanceof ConsentRequired) {
+        send(res, 428, { error: redact(e.message), kind: 'consent_required', provider: { name: e.identity.name, host: e.identity.host }, hint: 'Review what will be sent (consent/preview), then approve it (consent/grant).' }, corsHeaders);
+        return true;
+      }
       // Expected failures carry a status and a message meant for the user. Anything else is a bug in this server:
       // log it, and do not blame the AI provider or leak internals.
       if (!e.status) {
@@ -551,6 +593,8 @@ export function createExplainHandler(o = {}) {
         ...(e.status && e.kind ? { kind: e.kind } : {}),
       }, corsHeaders);
       return true;
+    } finally {
+      consent?.spend(ctx.ticket); // a one-time ticket covers one request
     }
   };
   /** Releases the trace database. Safe to call more than once. */

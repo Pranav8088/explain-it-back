@@ -23,7 +23,7 @@ import { loadEnvFiles, runProviderOnboarding } from '../src/provider.js';
 import { QUIZ_RULES, parseQuizCommand, quizStart, quizTurn } from '../src/quiz.js';
 import { buildGraph } from './graph.js';
 import { cmdKnowledge, cmdKnowledgeBuild, cmdKnowledgeWatch } from './commands.js';
-import { DEFAULT_INDEX, cmdAsk, cmdBugs, cmdDoctor, cmdIndex, cmdInit, cmdOverview, cmdServe, cmdTrace } from './commands.js';
+import { DEFAULT_INDEX, assertCliConsent, cmdAsk, cmdBugs, cmdConsent, cmdDoctor, cmdIndex, cmdInit, cmdOverview, cmdServe, cmdTrace, setCliSendOnce } from './commands.js';
 
 const HELP = `Get started (in your repo):
   explain init                  index the code, create a dev token, show where to paste the widget
@@ -43,6 +43,8 @@ Understand a whole codebase:
   explain trace [-- cmd ...]    run your Node app with execution recording, e.g.  explain trace -- node server.js
       --level basic|detailed|values   what is captured (default basic: no argument data; values is explicit opt-in, redacted)
       --sample <0..1>  --server <url> (http://127.0.0.1:4500)  --exclude <dirs>  --propagate <hosts>
+  explain consent [status|grant|revoke]   allow or stop sending your code to the AI provider (nothing is sent without it;
+                                the provider on this machine, e.g. Ollama, needs none).  --yes-send allows ONE command.
   explain ask "<question>"      e.g. "how does checkout work?"   --lens what|how|why|design|improve|flow
   explain overview              architecture, key design decisions, where to start, risks
 
@@ -211,6 +213,8 @@ async function main() {
       dev: { type: 'string' },
       'dev-token': { type: 'string' },
       level: { type: 'string' },
+      'yes-send': { type: 'boolean' },
+      scope: { type: 'string' },
       sample: { type: 'string' },
       server: { type: 'string' },
       exclude: { type: 'string' },
@@ -264,6 +268,8 @@ async function main() {
     process.once('SIGTERM', stop);
     return;
   }
+  setCliSendOnce(values['yes-send']);
+  if (cmd === 'consent') return cmdConsent({ sub: arg || 'status', indexPath: values.index === DEFAULT_INDEX ? undefined : values.index, scope: values.scope });
   if (cmd === 'trace') {
     const code = await cmdTrace({ command: positionals.slice(1), level: values.level, sample: values.sample, server: values.server, exclude: values.exclude, propagate: values.propagate, indexPath: values.index });
     process.exitCode = code;
@@ -313,6 +319,7 @@ async function main() {
   const llm = llmFromEnv();
   if (!llm || (!llm.apiKey && !llm.baseUrl)) throw new Error('Set ANTHROPIC_API_KEY, OPENAI_API_KEY or OPENAI_BASE_URL (or use --dry-run to see the prompt).');
   if (llmProblem(llm)) throw new Error(llmProblem(llm));
+  assertCliConsent(llm, { dir: '.explain' });
 
   if (values.quiz) {
     const askFn = (messages) => ask({ ...llm, system: prompt.system, messages, maxTokens: 800 });

@@ -22,6 +22,7 @@ import { KnowledgeEngine, contextProfile, hasKnowledge, openKnowledge } from '..
 import { engineStatus, getEngineClient, stopEngine } from '../src/engine/index.js';
 import { LEVELS } from '../src/trace/redact.js';
 import { openTraceStore } from '../src/trace/open.js';
+import { createConsentStore, disclosure, providerIdentity } from '../src/consent.js';
 import { createHarness } from '../src/harness/index.js';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawn } from 'node:child_process';
@@ -89,6 +90,43 @@ export function loadIndex(path = DEFAULT_INDEX) {
   }
 }
 
+// Consent for this CLI run: set by explain.js from --yes-send (this command only) before any command runs.
+let cliSendOnce = false;
+export const setCliSendOnce = (v) => { cliSendOnce = !!v; };
+
+/**
+ * Refuses to contact an external provider without consent. A model on this machine needs none. Consent is either stored
+ * for this project (`explain consent grant`) or given for this one command (`--yes-send`). Having a key is not consent.
+ */
+export function assertCliConsent(llm, { dir = '.explain' } = {}) {
+  const identity = providerIdentity(llm);
+  if (identity.local) return identity;
+  const store = createConsentStore({ dir: resolve(dir) });
+  if (cliSendOnce || store.status(identity).granted) return identity;
+  throw new Error(`Nothing was sent. This command would send your code and question to ${identity.name} (${identity.host}).\n${disclosure(identity)}\nTo allow it: run with --yes-send (this command only), or \`explain consent grant\` (this project). See what would be sent first with --dry-run.`);
+}
+
+/** `explain consent status|grant|revoke` */
+export function cmdConsent({ sub = 'status', indexPath, scope = 'project', log = console.log }) {
+  const llm = llmFromEnv();
+  const dir = dirname(resolve(indexPath || DEFAULT_INDEX));
+  const identity = providerIdentity(llm);
+  const store = createConsentStore({ dir });
+  if (sub === 'grant') {
+    if (!llm) throw new Error('No AI provider is configured, so there is nothing to consent to.');
+    if (scope !== 'project') throw new Error('From the command line only project consent can be stored (it lasts until you revoke it). Use --yes-send for a single command.');
+    store.grant(identity, 'project');
+    log(`Consent stored for ${identity.name} (${identity.host}) in ${join(dir, 'consent.json')}. Revoke any time with: explain consent revoke`);
+  } else if (sub === 'revoke') {
+    const r = store.revoke(null);
+    log(`Consent revoked (${r.revoked} grant${r.revoked === 1 ? '' : 's'} removed). Nothing will be sent until you consent again.`);
+  } else if (sub === 'status') {
+    const st = store.status(identity);
+    log(llm ? `Provider: ${identity.name} (${identity.host})${identity.local ? ' — on this machine, nothing leaves it' : ''}\nConsent: ${st.granted ? (st.scope === 'local' ? 'not needed' : `granted (${st.scope}) ${st.grantedAt ? new Date(st.grantedAt).toISOString() : ''}`) : 'NOT granted: no command sends anything to it'}` : 'No AI provider is configured: nothing is sent anywhere.');
+    log(disclosure(identity));
+  } else throw new Error('Usage: explain consent status|grant|revoke');
+}
+
 function llmOrThrow() {
   const llm = llmFromEnv();
   if (!llm || (!llm.apiKey && !llm.baseUrl)) throw new Error('Set ANTHROPIC_API_KEY, OPENAI_API_KEY or OPENAI_BASE_URL (or use --dry-run to see the prompt).');
@@ -106,6 +144,7 @@ export async function cmdAsk({ question, indexPath, lens = 'explain', dryRun, mo
     const engine = openKnowledge({ dir: kdir, root: dirname(kdir) });
     try {
       const llm = dryRun ? llmFromEnv() : llmOrThrow();
+      if (!dryRun) assertCliConsent(llm, { dir: kdir });
       const profile = contextProfile(llm || {});
       const systemFor = (context) => devSystemPrompt({ context, lens });
       if (dryRun) {
@@ -126,6 +165,7 @@ export async function cmdAsk({ question, indexPath, lens = 'explain', dryRun, mo
   const system = devSystemPrompt({ context: r.context, lens });
   if (dryRun) return redact(`SYSTEM:\n${system}\n\nUSER:\n${question}`); // exactly what ask() would send
   const llm = llmOrThrow();
+  assertCliConsent(llm, { dir: kdir });
   // The same harness as every other path: controlled language, and the gate that removes what the evidence does not support.
   const harness = createHarness({ traces: null });
   const prepared = harness.prepare({ question, items: [], lens });
@@ -154,6 +194,7 @@ export async function cmdOverview({ indexPath, dryRun, model }) {
   const system = overviewSystemPrompt({ context });
   if (dryRun) return redact(`SYSTEM:\n${system}`);
   const llm = llmOrThrow();
+  assertCliConsent(llm, { dir: dirname(resolve(indexPath || DEFAULT_INDEX)) });
   return ask({ ...llm, model: model || llm.model, system, messages: [{ role: 'user', content: 'Give me the architecture overview.' }], maxTokens: 2000 });
 }
 
@@ -427,6 +468,7 @@ export async function cmdBugs({ target, base, indexPath, dryRun, failOn, passes 
   let call = askFn;
   if (!call) {
     const llm = llmOrThrow();
+    assertCliConsent(llm, { dir: dirname(resolve(indexPath || DEFAULT_INDEX)) });
     call = ({ system, messages }) => ask({ ...llm, model: model || llm.model, system, messages, maxTokens: 2500 });
   }
   const answers = [];

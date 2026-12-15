@@ -369,7 +369,7 @@ class ExplainWidget extends HTMLElement {
     if (this.server) {
       const own = new URL(`${this.server}/`, location.href).href;
       this.tracer = createBrowserTracer({ ingestUrl: `${this.server}/trace/ingest`, headers: () => this.#headers(), exclude: (u) => { try { return new URL(u, location.href).href.startsWith(own); } catch { return false; } } });
-      this.workspace = createWorkspace({ root, server: this.server, headers: () => this.#headers(), config: () => this.config, tracer: this.tracer, host: this });
+      this.workspace = createWorkspace({ root, server: this.server, headers: () => this.#headers(), config: () => this.config, reloadConfig: () => this.#loadConfig(), tracer: this.tracer, host: this });
       this.#loadConfig();
     } else this.#applyAccess();
   }
@@ -522,6 +522,7 @@ class ExplainWidget extends HTMLElement {
   #cancelTransient() {
     this.#stopPick();
     this.recorder?.cancel();
+    this.#consentCancel?.(null);
     this.workspace?.cancel();
     this.#stopListening();
     this.#syncState();
@@ -1087,6 +1088,7 @@ class ExplainWidget extends HTMLElement {
       this.#say('bot', answer, sources, evidence, answerId);
     } catch (e) {
       this.history.pop();
+      if (e?.consentDeclined && myEpoch === this.#sessionEpoch) { this.#say('bot', 'Not sent. Nothing left your machine.'); return; }
       if (e?.name === 'AbortError' || e?.code === 'cancelled' || myEpoch !== this.#sessionEpoch) return;
       this.#say('err', String(e.message || e));
     }
@@ -1129,14 +1131,25 @@ class ExplainWidget extends HTMLElement {
       if (this.server) {
         const el = this.#currentElement();
         this.#showTarget();
+        const payload = { lens, messages, page: this.#page(), element: el || undefined, focus, lastAnswerId: this.lastAnswerId || undefined, ...(this.workspace?.openTraceId ? { traceId: this.workspace.openTraceId } : {}) };
+        // Nothing leaves this machine until the developer has approved it. Opening the panel is not approval.
+        const c = this.config?.readiness?.consent;
+        if (c?.enforced && !c.status?.granted) {
+          this.#thinking(false);
+          const approval = await this.#requestConsent(route, payload, ctrl.signal);
+          if (!approval) throw Object.assign(new Error('Not sent.'), { name: 'AbortError', consentDeclined: true });
+          if (approval.ticket) payload.consentTicket = approval.ticket;
+          this.#thinking(true);
+        }
         const res = await fetch(`${this.server}/${route}`, {
           method: 'POST',
           headers: this.#headers(),
           signal: ctrl.signal,
-          body: JSON.stringify({ lens, messages, page: this.#page(), element: el || undefined, focus, lastAnswerId: this.lastAnswerId || undefined }),
+          body: JSON.stringify(payload),
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) {
+          if (res.status === 428) { await this.#loadConfig(); throw new Error('Nothing was sent: consent is needed. Ask again and approve what will be sent.'); }
           if (res.status >= 500 || res.status === 429) this.#loadConfig();
           throw new Error(data.error || `Request failed (${res.status})`);
         }
@@ -1183,6 +1196,7 @@ class ExplainWidget extends HTMLElement {
           if (myEpoch !== this.#sessionEpoch) return;
           this.#say('bot', text, sources);
         } catch (e) {
+          if (e?.consentDeclined) { this.#say('bot', 'Not sent. Nothing left your machine.'); return; }
           if (e?.name === 'AbortError' || e?.code === 'cancelled' || myEpoch !== this.#sessionEpoch) return;
           this.#say('err', String(e.message || e));
         }
@@ -1191,6 +1205,76 @@ class ExplainWidget extends HTMLElement {
     // Question lenses: write an editable question; clicking the active lens again removes it.
     if (LENS_QUESTION[lens]) return this.#setComposeLens(this.composeLens === lens ? null : lens);
     return undefined;
+  }
+
+  // ---------- consent: what leaves this machine ----------
+  #consentCancel = null;
+  /** Shows what would be sent to the AI provider and waits for an explicit choice. Resolves {ticket?} or null (cancelled). Sends nothing itself. */
+  async #requestConsent(route, payload, signal) {
+    this.#consentCancel?.(null);
+    const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
+    const log = this.$('log');
+    const card = el('section', 'consent');
+    card.setAttribute('role', 'alertdialog');
+    card.setAttribute('aria-label', 'Approve sending to the AI provider');
+    card.append(el('p', 'muted', 'Checking what would be sent…'));
+    log.append(card);
+    log.scrollTop = log.scrollHeight;
+    let preview;
+    try {
+      const res = await fetch(`${this.server}/consent/preview`, { method: 'POST', headers: this.#headers(), signal, body: JSON.stringify({ ...payload, target: route === 'overview' ? 'overview' : undefined }) });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+      preview = data.preview;
+    } catch (e) { card.remove(); throw e; }
+    const provider = this.config.readiness.consent.provider;
+    card.replaceChildren();
+    card.append(el('h3', null, `Send to ${preview.provider.name}?`), el('p', 'consent-where', `${preview.provider.host}${preview.provider.model ? ` · ${preview.provider.model}` : ''}`), el('p', null, preview.disclosure));
+    const facts = el('ul', 'consent-facts');
+    const fact = (t) => facts.append(el('li', null, t));
+    fact(`${preview.sourceBlocks} source code block${preview.sourceBlocks === 1 ? '' : 's'}, ${preview.docSections} document section${preview.docSections === 1 ? '' : 's'}`);
+    if (preview.recordedSteps) fact(`${preview.recordedSteps} recorded execution step${preview.recordedSteps === 1 ? '' : 's'}${preview.failedSteps ? ` (${preview.failedSteps} failed)` : ''}`);
+    fact(`your conversation (${preview.conversationMessages} message${preview.conversationMessages === 1 ? '' : 's'}), about ${preview.approxTokens.toLocaleString()} tokens`);
+    fact(preview.secretsReplaced ? `${preview.secretsReplaced} secret-like string${preview.secretsReplaced === 1 ? '' : 's'} replaced with [REDACTED]` : 'no secret-like strings found (the check is pattern-based and can miss unusual formats)');
+    card.append(facts);
+    if (preview.files.length) { const d = el('details'); d.append(el('summary', null, `Files included (${preview.files.length})`)); const ul = el('ul'); for (const f of preview.files) ul.append(el('li', 'mono', f)); d.append(ul); card.append(d); }
+    const inspect = el('details', 'consent-inspect');
+    inspect.append(el('summary', null, 'Inspect exactly what will be sent'));
+    const pre = el('pre', 'src');
+    pre.textContent = `SYSTEM\n${preview.payload.system}\n\n${preview.payload.messages.map((m) => `${m.role.toUpperCase()}\n${m.content}`).join('\n\n')}`;
+    inspect.append(pre);
+    card.append(inspect);
+    const scopes = el('fieldset', 'consent-scope');
+    scopes.append(el('legend', null, 'How long does this approval last?'));
+    const opts = [['once', 'This question only'], ['session', 'Until the server stops'], ['project', 'This project, until I revoke it (Status tab)']];
+    opts.forEach(([v, label], i) => { const l = el('label'); const r = document.createElement('input'); r.type = 'radio'; r.name = 'consent-scope'; r.value = v; r.checked = i === 0; l.append(r, document.createTextNode(` ${label}`)); scopes.append(l); });
+    card.append(scopes);
+    const row = el('div', 'consent-actions');
+    const send = el('button', 'tv-primary', `Send to ${preview.provider.name}`); send.type = 'button';
+    const cancel = el('button', null, 'Cancel, send nothing'); cancel.type = 'button';
+    row.append(send, cancel);
+    card.append(row);
+    log.scrollTop = log.scrollHeight;
+    send.focus();
+    return new Promise((resolve) => {
+      const done = (v) => { this.#consentCancel = null; card.remove(); signal?.removeEventListener('abort', onAbort); resolve(v); };
+      const onAbort = () => done(null);
+      this.#consentCancel = done;
+      signal?.addEventListener('abort', onAbort, { once: true });
+      cancel.onclick = () => done(null);
+      card.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); done(null); } });
+      send.onclick = async () => {
+        send.disabled = true;
+        const scope = card.querySelector('input[name="consent-scope"]:checked').value;
+        try {
+          const res = await fetch(`${this.server}/consent/grant`, { method: 'POST', headers: this.#headers(), body: JSON.stringify({ scope, provider: provider.id, confirm: true }) });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+          if (scope !== 'once') this.config.readiness.consent.status = data.status;
+          done({ ticket: data.ticket });
+        } catch (e) { send.disabled = false; card.append(el('p', 'warn', `Could not record your approval: ${e.message}. Nothing was sent.`)); }
+      };
+    });
   }
 
   // ---------- runtime screen intelligence ----------

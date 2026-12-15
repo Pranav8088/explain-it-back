@@ -71,10 +71,11 @@ test('engine-reported errors are EngineErrors with the engine code', { skip }, a
 test('concurrent requests are correlated by id, not by order', { skip }, async () => {
   const c = mk();
   try {
-    const t0 = Date.now();
-    const out = await Promise.all([300, 50, 150, 10].map((ms) => c.request('diag.sleep', { ms }).then((r) => [ms, r.sleptMs])));
-    for (const [ms, slept] of out) assert.ok(slept >= ms && slept < ms + 400, `${ms} -> ${slept}`);
-    assert.ok(Date.now() - t0 < 900, 'they ran in parallel, not one after another');
+    const finished = [];
+    const out = await Promise.all([300, 50, 150, 10].map((ms) => c.request('diag.sleep', { ms }).then((r) => { finished.push(ms); return [ms, r.sleptMs]; })));
+    for (const [ms, slept] of out) assert.ok(slept >= ms, `request ${ms} got its own answer (slept ${slept})`);
+    // Load-independent proof of concurrency: they finish in order of their own duration, not of the order they were sent.
+    assert.deepEqual(finished, [10, 50, 150, 300]);
   } finally { await c.stop(); }
 });
 
