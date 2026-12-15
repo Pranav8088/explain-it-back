@@ -1,4 +1,4 @@
-<!-- explain-it-back PR template: copy to .github/pull_request_template.md -->
+<!-- toki PR template: copy to .github/pull_request_template.md -->
 
 ### Why note
 - **What changed:**

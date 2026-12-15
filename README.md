@@ -1,10 +1,10 @@
-# explain-it-back
+# toki (時)
 
 **An open-source assistant that explains how your app actually works, right on the screen.**
 
 AI now writes much of the code we ship. It works, but often nobody on the team can say *how* it works, *why* it was built that way, or what breaks if it changes. Freshers can't catch up, and senior developers spend their days answering "where is this handled?".
 
-explain-it-back is a chat bubble, like the support widgets companies already use, but it reads your codebase. Click any button on screen and it shows the real path: **button → event handler → API call → backend route → service → database**. It explains **what** the code does, **how** each step works, **why** it is built that way (from comments, commits and design docs, never invented), the **design and engineering decisions**, and **how to make it better**. Then it can quiz you (**"explain it back"**) so the understanding sticks.
+toki is a chat bubble, like the support widgets companies already use, but it reads your codebase. Click any button on screen and it shows the real path: **button → event handler → API call → backend route → service → database**. It explains **what** the code does, **how** each step works, **why** it is built that way (from comments, commits and design docs, never invented), the **design and engineering decisions**, and **how to make it better**. Then it can quiz you (**"explain it back"**) so the understanding sticks.
 
 Works with **any language**: JavaScript/TypeScript, Python, Go, Java, Kotlin, C#, Ruby, PHP, Rust, C/C++, Swift, Dart, Elixir and more, in any mix.
 
@@ -22,7 +22,7 @@ Developer mode has one-click **lenses**: **Explain** · **What** · **How** · *
 ## Try it in 1 minute
 
 ```bash
-git clone <this repo> && cd explain-it-back
+git clone <this repo> && cd toki
 export ANTHROPIC_API_KEY=...        # or OPENAI_API_KEY, or OPENAI_BASE_URL for a local model
 npm run demo                        # http://localhost:4173
 ```
@@ -34,7 +34,7 @@ Open the chat bubble, switch to **Dev**, click the target (select) button, then 
 In your project (any language; Node 20+ is the only requirement):
 
 ```bash
-npm install --save-dev explain-it-back && npx explain-it-back init
+npm install --save-dev toki && npx toki init
 ```
 
 `init` does everything:
@@ -52,7 +52,7 @@ Zero runtime dependencies, about 160 kB.
 **1. Index your repo** (any language; takes seconds):
 
 ```bash
-npx explain-it-back index            # writes .explain/index.json  (--graphify for a tree-sitter map)
+npx toki index            # writes .explain/index.json  (--graphify for a tree-sitter map)
 ```
 
 It records:
@@ -67,13 +67,13 @@ Secret files (`.env`, keys) are skipped and inline secrets are redacted. Re-run 
 **2. Run the assistant server** (it holds the AI key, so the key never reaches the browser; it uses the dev token `init` saved):
 
 ```bash
-npx explain-it-back serve --port 4500 --cors https://your-app.com
+npx toki serve --port 4500 --cors https://your-app.com
 ```
 
 Or mount it inside your own Node server:
 
 ```js
-import { createExplainHandler } from 'explain-it-back/server';
+import { createExplainHandler } from 'toki/server';
 const explain = createExplainHandler({ indexPath: '.explain/index.json', devToken: process.env.EXPLAIN_DEV_TOKEN });
 http.createServer(async (req, res) => { if (await explain(req, res)) return; /* your app */ });
 ```
@@ -100,7 +100,7 @@ explain src/app.ts --quiz                      # "explain it back": you answer, 
 npm test 2>&1 | explain --stdin                # explain a failing command
 ```
 
-Add `--dry-run` to any of them to see exactly what would be sent to the AI. (After `npm install`, `npx explain …` works in the project; install globally with `npm i -g explain-it-back` to type just `explain`.)
+Add `--dry-run` to any of them to see exactly what would be sent to the AI. (After `npm install`, `npx toki …` (or `npx explain …`) works in the project; install globally with `npm i -g explain-it-back` to type just `explain`.)
 
 ## Bug hunting
 
@@ -157,7 +157,7 @@ Two lenses in the widget connect what is on screen to what the running app reall
 
 ```bash
 pip install graphifyy
-npx explain-it-back index --graphify     # or just `init`: it uses graphify automatically when installed
+npx toki index --graphify     # or just `init`: it uses graphify automatically when installed
 ```
 
 An existing `.graphify/graph.json` or `graphify-out/graph.json` in the repo is picked up automatically. What it adds:

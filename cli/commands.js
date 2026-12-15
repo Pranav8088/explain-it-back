@@ -174,7 +174,7 @@ export function cmdServe({ indexPath, port = 4500, host = '127.0.0.1', dev, devT
     server.listen(port, host, () => {
       server.off('error', startFailed);
       const llm = llmFromEnv();
-      log(`explain-it-back on http://${host}:${server.address().port}`);
+      log(`toki on http://${host}:${server.address().port}`);
       log(`  widget:   <explain-widget server="http://${host}:${server.address().port}/explain"></explain-widget>`);
       log(`            <script type="module" src="http://${host}:${server.address().port}/explain/widget/explain-widget.js"></script>`);
       log(`  index:    ${indexPath}`);
@@ -489,7 +489,7 @@ function ensureGitignore(root, entries) {
   let text = '';
   try { text = readFileSync(path, 'utf8'); } catch {}
   const missing = entries.filter((e) => !text.split(/\r?\n/).some((l) => l.trim() === e || l.trim() === e.replace(/\/$/, '')));
-  if (missing.length) appendFileSync(path, `${text && !text.endsWith('\n') ? '\n' : ''}# explain-it-back\n${missing.join('\n')}\n`);
+  if (missing.length) appendFileSync(path, `${text && !text.endsWith('\n') ? '\n' : ''}# toki\n${missing.join('\n')}\n`);
   return missing;
 }
 
@@ -500,7 +500,7 @@ export function readDevToken(root) {
 /** `explain init`: everything a repo needs, in one command. */
 export function cmdInit({ dir = '.', graphify, log = console.log, port = 4500 }) {
   const root = resolve(dir);
-  log(`Setting up explain-it-back in ${root}\n`);
+  log(`Setting up toki in ${root}\n`);
   const canGraphify = graphify !== false && !!graphifyCommand();
   log(canGraphify ? '1. Indexing your code (with graphify for a precise tree-sitter map)…' : '1. Indexing your code…');
   let result;
@@ -540,7 +540,7 @@ export function cmdInit({ dir = '.', graphify, log = console.log, port = 4500 })
   log(`   <explain-widget server="http://localhost:${port}/explain"></explain-widget>`);
 
   log('\n5. Start the assistant:');
-  log(`   npx explain-it-back serve --cors http://localhost:3000     (use your app's URL)`);
+  log(`   npx toki serve --cors http://localhost:3000     (use your app's URL)`);
   log('\nAlso try:  explain ask "how does login work?"   ·   explain bugs   ·   explain overview   ·   explain doctor');
   return { token, outPath: result.outPath, frontend: fe };
 }
