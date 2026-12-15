@@ -241,7 +241,7 @@ test('gate: with NOTHING recorded, any claim about execution is unsupported and 
   assert.match(r.gate.violations[0].detail, /nothing was recorded/);
   assert.doesNotMatch(r.text, /request failed/);
   assert.ok(r.gate.notes.some((n) => /comes from the code only/.test(n)));
-  assert.match(NO_RUNTIME_NOTE, /explain trace/);
+  assert.match(NO_RUNTIME_NOTE, /mikiwame trace/);
 });
 
 test('gate: credentials are redacted and never sent back for repair', async () => {

@@ -165,7 +165,7 @@ export class KnowledgeEngine {
       `I couldn't find code in this repository that answers "${String(question).slice(0, 120)}", so I won't guess.`,
       terms.length ? `Searched for: ${terms.map((t) => `\`${t}\``).join(', ')}.` : '',
       near.length ? `Closest matches in the code:\n${near.map((n) => `- ${n}`).join('\n')}` : 'Nothing in the index is even close.',
-      'To get a precise answer: select the element on screen with the target button, or name a function, file or route (for example "how does `createOrder` work?" or "what calls POST /api/orders?"). If the code changed recently, re-run `explain index`.',
+      'To get a precise answer: select the element on screen with the target button, or name a function, file or route (for example "how does `createOrder` work?" or "what calls POST /api/orders?"). If the code changed recently, re-run `mikiwame index`.',
     ].filter(Boolean).join('\n\n');
   }
 

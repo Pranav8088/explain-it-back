@@ -1,5 +1,5 @@
 // Turns tracing on in THIS process: recorder, HTTP instrumentation, source instrumentation for CJS and ESM.
-// `node --import toki/trace app.js` does this from the environment (see register.js).
+// `node --import mikiwame/trace app.js` does this from the environment (see register.js).
 import http from 'node:http';
 import https from 'node:https';
 import Module from 'node:module';
@@ -23,7 +23,7 @@ import { httpSink } from './sink.js';
  * @param {boolean} [o.sourceHooks=true] instrument project source as it loads (false: HTTP-level spans only)
  */
 export function installTracing({ ignorePaths, root = process.cwd(), level = 'basic', sampleRate = 1, sinkUrl, token, sink, exclude = [], propagateHosts = [], bufferSize, flushIntervalMs, sourceHooks = true } = {}) {
-  if (globalThis.__eib) throw new Error('toki tracing is already installed in this process');
+  if (globalThis.__eib) throw new Error('mikiwame tracing is already installed in this process');
   const context = nodeContext();
   const recorder = createRecorder({ source: 'node', context, level, sampleRate, pid: process.pid, bufferSize, flushIntervalMs, sink: sink || (sinkUrl ? httpSink(sinkUrl, { token }) : undefined) });
   const undo = [];
@@ -66,7 +66,7 @@ export function installTracing({ ignorePaths, root = process.cwd(), level = 'bas
 const num = (v, d) => { const n = Number(v); return Number.isFinite(n) ? n : d; };
 const list = (v) => String(v || '').split(',').map((s) => s.trim()).filter(Boolean);
 
-/** The same, configured from environment variables (what `explain trace` sets for the process it starts). */
+/** The same, configured from environment variables (what `mikiwame trace` sets for the process it starts). */
 export function installFromEnv(env = process.env) {
   if (env.EXPLAIN_TRACE_LEVEL === 'off') return null;
   return installTracing({

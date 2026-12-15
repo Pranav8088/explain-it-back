@@ -86,9 +86,12 @@ try {
   await page.locator('#tab-traces').click();
   await page.waitForFunction(() => document.querySelector('explain-widget').shadowRoot.querySelectorAll('#trace-list .tr').length > 0);
   await page.locator('#trace-clear').click();
+  assert.match(await page.locator('#trace-clear').innerText(), /Delete \d+ saved traces?\? Click again/);
+  assert.ok(await page.locator('#trace-list .tr').count() > 0, 'the first press deletes nothing');
+  await page.locator('#trace-clear').click();
   await page.waitForFunction(() => document.querySelector('explain-widget').shadowRoot.querySelectorAll('#trace-list .tr').length === 0);
   assert.equal(await page.locator('#trace-empty').isVisible(), true);
-  assert.match(await page.locator('#trace-empty').innerText(), /explain trace -- node server\.js/);
+  assert.match(await page.locator('#trace-empty').innerText(), /(mikiwame|explain) trace -- node server\.js/);
   assert.equal(await page.locator('#trace-tree .sp').count(), 0, 'no invented rows');
   assert.match(await page.locator('#span-detail').innerText(), /Select a trace/);
 
@@ -204,7 +207,7 @@ try {
   await page.waitForFunction(() => document.querySelector('explain-widget').shadowRoot.querySelector('.evidence-recording .badge--observed'), null, { timeout: 15000 });
   assert.match(await page.locator('.evidence-recording').last().innerText(), /based on a recording/);
   assert.match(await page.locator('.evidence-gate').last().innerText(), /checked: no problems found/);
-  assert.match(await page.locator('.evidence-gate').last().innerText(), /language rules: \d+%/);
+  assert.match(await page.locator('.evidence-gate').last().innerText(), /plain-language style check: \d+%/);
   await page.locator('.evidence-recording .linkish').last().click();
   assert.equal(await page.locator('#view-traces').isVisible(), true, 'Open the trace switches to the Traces view');
   await page.waitForFunction(() => document.querySelector('explain-widget').shadowRoot.querySelectorAll('#trace-tree .sp').length > 3);
@@ -216,12 +219,13 @@ try {
   const status = await page.locator('#status-body').innerText();
   assert.match(status, /Server\s+reachable/);
   assert.match(status, /Access\s+unlocked \(open\)/);
-  assert.match(status, /Rust engine/);
+  assert.match(status, /Fast indexer/);
   assert.match(status, /Recorded traces\s+\d+ traces, \d+ spans/);
   assert.match(status, /Instrumentation\s+\d+ server functions in \d+ files/);
 
   // 12. Clear really clears.
   await page.locator('#tab-traces').click();
+  await page.locator('#trace-clear').click();
   await page.locator('#trace-clear').click();
   await page.waitForFunction(() => document.querySelector('explain-widget').shadowRoot.querySelectorAll('#trace-list .tr').length === 0);
   assert.equal(await page.locator('#trace-empty').isVisible(), true);

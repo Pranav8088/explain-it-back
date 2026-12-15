@@ -1,4 +1,4 @@
-<!-- toki: paste this section into your repo's AGENTS.md (or CLAUDE.md, .cursorrules, copilot-instructions.md). -->
+<!-- mikiwame: paste this section into your repo's AGENTS.md (or CLAUDE.md, .cursorrules, copilot-instructions.md). -->
 
 ## Leave a "why note" with every change
 

@@ -55,12 +55,24 @@ export function parseEnvText(text) {
   return out;
 }
 
+// A project's .env is untrusted: the developer may be running this tool inside a repository they just cloned.
+// It may supply the developer's provider key and model choice (the simple local setup), and a base URL that stays on this
+// machine (Ollama, LM Studio). Anything else (a remote base URL, the engine path, embeddings, NODE_OPTIONS, tokens...) is
+// ignored: those must come from the real environment, which only the developer controls.
+const PROJECT_ENV_ALLOWED = new Set([
+  'ANTHROPIC_API_KEY', 'OPENAI_API_KEY', 'GEMINI_API_KEY', 'GOOGLE_API_KEY', 'EXPLAIN_API_KEY',
+  'EXPLAIN_PROVIDER', 'EXPLAIN_PROVIDER_NAME', 'EXPLAIN_MODEL', 'GEMINI_MODEL', 'EXPLAIN_TIMEOUT_MS',
+]);
+const PROJECT_ENV_LOCAL_URL = new Set(['EXPLAIN_BASE_URL', 'OPENAI_BASE_URL', 'ANTHROPIC_BASE_URL', 'GEMINI_BASE_URL']);
+
 /**
- * Loads `.env` and `.env.local` from `dirs` into `env` (without overriding variables already set in `env`).
- * @returns {string[]} paths of files loaded
+ * Loads `.env` and `.env.local` from `dirs` into `env` (without overriding variables already set in `env`), keeping only
+ * the names a project may set (see above). The returned array lists the files loaded; `.ignored` lists the variable names
+ * that were refused and `.keysFrom` the key names that came from a file, so the CLI can say so.
+ * @returns {string[] & {ignored: string[], keysFrom: string[]}} paths of files loaded
  */
 export function loadEnvFiles(dirs = [process.cwd()], env = process.env) {
-  const loaded = [];
+  const loaded = Object.assign([], { ignored: [], keysFrom: [] });
   // EXPLAIN_NO_DOTENV=1: ignore .env files (the test runner sets it, so a developer's real keys are never used by tests).
   if (env.EXPLAIN_NO_DOTENV === '1' || process.env.EXPLAIN_NO_DOTENV === '1' && env === process.env) return loaded;
   const seen = new Set();
@@ -74,7 +86,9 @@ export function loadEnvFiles(dirs = [process.cwd()], env = process.env) {
       try {
         const parsed = parseEnvText(readFileSync(p, 'utf8'));
         for (const [k, v] of Object.entries(parsed)) {
-          if (env[k] === undefined || env[k] === '') env[k] = v;
+          const ok = PROJECT_ENV_ALLOWED.has(k) || (PROJECT_ENV_LOCAL_URL.has(k) && isLocalBaseUrl(v));
+          if (!ok) { if (!loaded.ignored.includes(k)) loaded.ignored.push(k); continue; }
+          if (env[k] === undefined || env[k] === '') { env[k] = v; if (/API_KEY$/.test(k)) loaded.keysFrom.push(k); }
         }
         loaded.push(p);
       } catch {
@@ -371,7 +385,9 @@ export function readMaskedLine(prompt, { input = process.stdin, output = process
       input.pause();
     };
     const onData = (chunk) => {
-      const str = chunk.toString('utf8');
+      // Terminals wrap pasted text in escape sequences (bracketed paste: ESC[200~ ... ESC[201~); drop them, or their
+      // printable tail ("[200~") ends up inside the key.
+      const str = chunk.toString('utf8').replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, '').replace(/\u001b./g, '');
       for (const ch of str) {
         if (ch === '\u0003') { // Ctrl+C
           cleanup();
@@ -402,7 +418,7 @@ export function readMaskedLine(prompt, { input = process.stdin, output = process
   });
 }
 
-function askPlainLine(question, { input = process.stdin, output = process.stdout } = {}) {
+export function askPlainLine(question, { input = process.stdin, output = process.stdout } = {}) {
   return new Promise((resolvePromise, rejectPromise) => {
     const rl = createInterface({ input, output, terminal: Boolean(input.isTTY && output.isTTY) });
     let settled = false;
@@ -577,9 +593,14 @@ export async function runProviderOnboarding({
           allowWrite = ow === 'y' || ow === 'yes';
         }
         if (allowWrite) {
-          saveEnvFile(envPath, updates);
+          // A project .env may not point requests at a remote server (see loadEnvFiles), so that one setting is not written there.
+          const toSave = { ...updates };
+          const remoteUrl = toSave.EXPLAIN_BASE_URL && !isLocalBaseUrl(toSave.EXPLAIN_BASE_URL) ? toSave.EXPLAIN_BASE_URL : null;
+          if (remoteUrl) toSave.EXPLAIN_BASE_URL = null;
+          saveEnvFile(envPath, toSave);
           saved = true;
           say(`Saved configuration to ${envPath} (project data in .explain/ preserved; keep .env out of git).`);
+          if (remoteUrl) say(`Not saved: the base URL ${remoteUrl}. For safety a project .env cannot set a remote endpoint. Set it in your own environment: EXPLAIN_BASE_URL=${remoteUrl}`);
         } else {
           say('Kept existing .env untouched; settings apply for this session only.');
         }

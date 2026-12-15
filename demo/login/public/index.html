@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sign in · Harbor</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <main class="card">
+    <h1>Sign in to Harbor</h1>
+    <p class="hint">Demo account: demo@example.com / correct-horse</p>
+    <form id="login-form" autocomplete="off">
+      <label for="email">Email</label>
+      <input id="email" name="email" type="email" placeholder="you@example.com">
+      <label for="password">Password</label>
+      <input id="password" name="password" type="password" placeholder="Your password">
+      <button id="login-btn" type="submit" onclick="handleLogin(event)">Log in</button>
+    </form>
+    <p id="message" role="status"></p>
+    <p id="welcome" hidden></p>
+  </main>
+  <script src="/app.js"></script>
+  <explain-widget server="/explain"></explain-widget>
+  <script type="module" src="/explain/widget/explain-widget.js"></script>
+</body>
+</html>

@@ -99,4 +99,4 @@ export function formatEvidence(pkg, { style = 'full' } = {}) {
 }
 
 /** Shown when nothing relevant was found: the model must say so instead of improvising. */
-export const NOTHING_FOUND = '<evidence_package items="0">\n<gaps>\n- No code in the knowledge index matched this question. Say that, explain only what is visible on screen, and suggest rephrasing with a function, file or route name, or re-running `explain index`.\n</gaps>\n</evidence_package>';
+export const NOTHING_FOUND = '<evidence_package items="0">\n<gaps>\n- No code in the knowledge index matched this question. Say that, explain only what is visible on screen, and suggest rephrasing with a function, file or route name, or re-running `mikiwame index`.\n</gaps>\n</evidence_package>';

@@ -5,6 +5,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { redact } from '../redact.js';
+import { withoutProviderSecrets } from '../safe-env.js';
 
 const MAX_OUTPUT = 200_000;
 const TAIL = 6_000;
@@ -40,7 +41,7 @@ export function parseCounts(out) {
  * @returns {Promise<{ok: boolean, exitCode: number|null, timedOut: boolean, cancelled: boolean, durationMs: number, command: string, counts: object|null, output: string, truncated: boolean}>}
  */
 export function runTests({ root, command, timeoutMs = 120_000, signal, env = process.env }) {
-  const { NODE_TEST_CONTEXT, ...cleanEnv } = env; // a test run started from inside another node --test run would otherwise report success without running
+  const { NODE_TEST_CONTEXT, ...cleanEnv } = withoutProviderSecrets(env); // a test run started from inside another node --test run would otherwise report success without running
   const found = command ? { command } : detectTestCommand(root);
   if (!found) return Promise.reject(Object.assign(new Error('This project has no test command (package.json has no "test" script). Nothing was run.'), { status: 400, code: 'no_tests' }));
   const t0 = Date.now();

@@ -5,7 +5,7 @@ import { redact, redactPrompt } from './redact.js';
 export const DEFAULT_MODELS = {
   anthropic: 'claude-sonnet-5-5',
   openai: 'gpt-4o-mini',
-  gemini: 'gemini-2.5-flash',
+  gemini: 'gemini-flash-latest',
   'openai-compatible': 'gpt-4o-mini',
 };
 
@@ -99,18 +99,69 @@ function retryAfterMs(res) {
   return Number.isFinite(at) ? Math.max(0, at - Date.now()) : null;
 }
 
+/** Reads a Server-Sent Events body; calls onData(parsedJson) for every `data:` event. */
+async function readSse(res, onData, touch) {
+  if (!res.body?.getReader) throw new LLMError('The AI provider did not send a readable stream.', { code: 'bad_response' });
+  const reader = res.body.getReader();
+  const dec = new TextDecoder();
+  let buf = '';
+  const flush = (block) => {
+    const data = block.split(/\r?\n/).filter((l) => l.startsWith('data:')).map((l) => l.slice(5).replace(/^ /, '')).join('\n');
+    if (!data || data === '[DONE]') return;
+    let json;
+    try { json = JSON.parse(data); } catch { return; } // a keep-alive or partial line: ignore
+    onData(json);
+  };
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    touch();
+    buf += dec.decode(value, { stream: true });
+    for (let m; (m = /\r?\n\r?\n/.exec(buf));) { flush(buf.slice(0, m.index)); buf = buf.slice(m.index + m[0].length); }
+  }
+  if (buf.trim()) flush(buf);
+}
+
+/** Streams the answer to onDelta and returns it in the same shape the non-streaming response has, so parseResponse is unchanged. */
+async function consumeStream(res, { kind, onDelta }, touch) {
+  let text = '';
+  let reason = null;
+  let refusal = '';
+  const bad = (e) => new LLMError(`The AI provider failed while answering: ${redact(String(e?.message || e))}`, { code: 'bad_response' });
+  await readSse(res, (ev) => {
+    if (ev?.error) throw bad(ev.error);
+    if (kind === 'anthropic') {
+      if (ev.type === 'content_block_delta' && ev.delta?.type === 'text_delta' && ev.delta.text) { text += ev.delta.text; onDelta(ev.delta.text); }
+      else if (ev.type === 'message_delta' && ev.delta?.stop_reason) reason = ev.delta.stop_reason;
+      else if (ev.type === 'error') throw bad(ev.error);
+      return;
+    }
+    const ch = ev.choices?.[0];
+    if (!ch) return;
+    if (typeof ch.delta?.content === 'string' && ch.delta.content) { text += ch.delta.content; onDelta(ch.delta.content); }
+    if (typeof ch.delta?.refusal === 'string') refusal += ch.delta.refusal;
+    if (ch.finish_reason) reason = ch.finish_reason;
+  }, touch);
+  return kind === 'anthropic'
+    ? { content: [{ type: 'text', text }], stop_reason: reason }
+    : { choices: [{ message: { content: text, ...(refusal ? { refusal } : {}) }, finish_reason: reason }] };
+}
+
 /**
  * One HTTP call to a provider, with a time limit, cancellation, and retries only where the provider did no work.
  * Resolves to the parsed JSON body.
  */
-async function call(f, url, init, { timeoutMs, signal, retries, model, sleep }) {
+async function call(f, url, init, { timeoutMs, signal, retries, model, sleep, stream }) {
   for (let attempt = 0; ; attempt++) {
     if (signal?.aborted) throw new LLMError('The request was cancelled.', { code: 'cancelled' });
     const ctrl = new AbortController();
     const onAbort = () => ctrl.abort();
     signal?.addEventListener('abort', onAbort, { once: true });
     let timedOut = false;
-    const timer = setTimeout(() => { timedOut = true; ctrl.abort(); }, timeoutMs);
+    let timer;
+    // For a streamed answer the limit is "silence", not total time: a slow model that keeps writing is never cut off.
+    const arm = () => { clearTimeout(timer); timer = setTimeout(() => { timedOut = true; ctrl.abort(); }, timeoutMs); };
+    arm();
     const fail = (e) => {
       if (timedOut) return new LLMError(`The AI provider did not answer within ${Math.round(timeoutMs / 1000)} s (raise EXPLAIN_TIMEOUT_MS for slow models).`, { code: 'timeout' });
       if (signal?.aborted) return new LLMError('The request was cancelled.', { code: 'cancelled' });
@@ -122,6 +173,7 @@ async function call(f, url, init, { timeoutMs, signal, retries, model, sleep }) 
     };
     try {
       const res = await f(url, { ...init, signal: ctrl.signal });
+      if (res.ok && stream) return await consumeStream(res, stream, arm);
       if (res.ok) {
         try {
           return await res.json();
@@ -167,6 +219,7 @@ function finish(text, { truncated, refused, filtered, maxTokens }) {
 const openAiCompatibleAdapter = (id, label) => ({
   id,
   label,
+  streamKind: 'openai',
   defaultModel: DEFAULT_MODELS[id] || 'gpt-4o-mini',
   defaultBaseUrl: id === 'openai' ? 'https://api.openai.com/v1' : null,
   requiresApiKey: ({ baseUrl }) => id === 'openai' && !baseUrl,
@@ -197,6 +250,7 @@ export const PROVIDER_ADAPTERS = {
   anthropic: {
     id: 'anthropic',
     label: 'Anthropic Claude',
+    streamKind: 'anthropic',
     defaultModel: DEFAULT_MODELS.anthropic,
     defaultBaseUrl: 'https://api.anthropic.com/v1',
     requiresApiKey: () => true,
@@ -278,6 +332,7 @@ export function getProviderAdapter(provider) {
  * @param {number} [o.timeoutMs]  time limit per attempt (default: defaultTimeoutMs(baseUrl))
  * @param {AbortSignal} [o.signal] cancels the call (e.g. when the browser that asked has gone away)
  * @param {number} [o.retries]    retries on 429/503/529 only (default 2)
+ * @param {(text:string)=>void} [o.onDelta] receives the answer piece by piece as it is written (OpenAI-style and Anthropic APIs; others answer in one piece). The limit then applies to silence, not total time.
  * @returns {Promise<string>} the answer; an answer cut off by the token limit ends with a note saying so
  * @throws {LLMError}
  */
@@ -296,6 +351,7 @@ export async function ask({
   timeoutMs,
   signal,
   retries = 2,
+  onDelta,
   sleep = (ms) => new Promise((r) => setTimeout(r, ms)),
 }) {
   const f = fetchImpl || globalThis.fetch;
@@ -333,7 +389,9 @@ export async function ask({
   opts.model = model;
 
   const req = adapter.buildRequest({ apiKey, model, baseUrl, browser, headers, system, messages, maxTokens });
-  const data = await post(req.url, req.headers, req.body);
+  const streaming = typeof onDelta === 'function' && adapter.streamKind;
+  if (streaming) opts.stream = { kind: adapter.streamKind, onDelta };
+  const data = await post(req.url, req.headers, streaming ? { ...req.body, stream: true } : req.body);
   return adapter.parseResponse(data, { maxTokens });
 }
 

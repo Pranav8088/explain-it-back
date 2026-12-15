@@ -14,13 +14,14 @@ export { buildRuntimeEvidence, classifyQuery, runGate, renderNotes, LANGUAGE_RUL
 /**
  * @param {object} o
  * @param {{list: Function, get: Function, coverage: Function}} [o.traces]
+ * @param {object|(() => object|null)} [o.index]  the code index: lets the evidence say where each request's code is (static)
  * @returns hooks for KnowledgeEngine.answer({ harness }) and for the JSON-index path
  */
-export function createHarness({ traces } = {}) {
+export function createHarness({ traces, index } = {}) {
   return {
     /** Extra prompt material for a question: runtime evidence (or the statement that there is none) and the language rules. */
     prepare({ question, items, element, lens, traceId }) {
-      const runtime = buildRuntimeEvidence({ store: traces, question, items, element, lens, traceId });
+      const runtime = buildRuntimeEvidence({ store: traces, question, items, element, lens, traceId, index: typeof index === 'function' ? index() : index });
       const context = runtime.used ? runtime.context : runtime.wants ? NO_RUNTIME_CONTEXT : '';
       return { runtime, context, rules: LANGUAGE_RULES };
     },

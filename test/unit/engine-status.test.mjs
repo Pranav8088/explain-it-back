@@ -1,4 +1,4 @@
-// What the rest of the product reports about the engine: /config readiness and `explain doctor`.
+// What the rest of the product reports about the engine: /config readiness and `mikiwame doctor`.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';

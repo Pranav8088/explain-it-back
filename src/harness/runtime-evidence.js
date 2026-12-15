@@ -9,6 +9,7 @@
 import { escapeTags } from '../escape.js';
 import { classifyQuery } from './classify.js';
 import { classifyFunction } from '../trace/states.js';
+import { buildFlow, flowForModel } from '../investigate/flow.js';
 
 const MAX_REFS = 40;
 const words = (s) => String(s || '').toLowerCase().match(/[a-z0-9_]{3,}/g) || [];
@@ -21,6 +22,7 @@ export const RUNTIME_RULES = [
   'A step that is not in <runtime_evidence> was not observed. Say "not observed". Only <flow_vs_observed> may say a function did not run, and only where it says INSTRUMENTED BUT NOT EXECUTED.',
   'If <flow_vs_observed> says NOT INSTRUMENTED or UNKNOWN for a function, say that you cannot tell whether it ran.',
   'Never invent execution, timing, arguments or return values. Static code explains what can happen. The recording shows what did happen.',
+  '<request> blocks and <investigation_flow> are the recorded interaction. Request and response data in them is already redacted: [REDACTED] means hidden on purpose, so never guess or reconstruct it. A step marked STATIC comes from the code index and is NOT proof it ran; say "the code says". A role such as middleware or service that is "guessed from name" is a label, not a fact.',
   '</runtime_rules>',
 ].join('\n');
 
@@ -66,7 +68,7 @@ function scoreTrace(t, trace, tokens, names, cls) {
  * @param {string} [o.traceId]       pin a specific trace (the developer selected one in the workspace)
  * @returns {{used: false, reason: string, wants: boolean} | {used: true, context: string, rules: string, refs: object[], trace: object, states: object[], notes: string[]}}
  */
-export function buildRuntimeEvidence({ store, question, items = [], element, lens, traceId }) {
+export function buildRuntimeEvidence({ store, question, items = [], element, lens, traceId, index }) {
   const cls = classifyQuery(question, { lens, element });
   if (!store) return { used: false, reason: 'no trace store', wants: cls.wantsRuntime };
   const list = store.list({ limit: 40 });
@@ -134,6 +136,12 @@ export function buildRuntimeEvidence({ store, question, items = [], element, len
   const label = { observed: 'OBSERVED', not_run: 'INSTRUMENTED BUT NOT EXECUTED in this trace', not_instrumented: 'NOT INSTRUMENTED (cannot tell)', unknown: 'UNKNOWN (no instrumentation report)' };
   const stateLines = states.slice(0, 30).map((s) => escapeTags(`${s.qname || s.name} ${s.file}:${s.line} — ${label[s.state]}${s.ref ? ` [${s.ref}]` : ''}${s.why ? ` (${s.why})` : ''}`));
 
+  // The recorded interaction as stages and requests (with their redacted data), each tied to a citable [R#] where one exists.
+  let flowText = '';
+  try {
+    if (chosen.spansFlat.some((s) => s.kind === 'http.client')) flowText = flowForModel(buildFlow({ trace: chosen, index }), { refOf: (id) => refOf.get(id) || null, escape: escapeTags });
+  } catch { /* the flow is extra evidence: never let it break an answer */ }
+
   const recorded = new Date(chosen.t0).toISOString();
   const context = [
     `<runtime_evidence trace="${escapeTags(chosen.name).slice(0, 120)}" recorded="${recorded}" spans="${chosen.spans}" errors="${chosen.errors}">`,
@@ -141,6 +149,7 @@ export function buildRuntimeEvidence({ store, question, items = [], element, len
     ...lines,
     rows.length < chosen.spansFlat.length ? `(${chosen.spansFlat.length - rows.length} more steps in this trace are not listed)` : '',
     '</runtime_evidence>',
+    flowText,
     stateLines.length ? ['<flow_vs_observed>', ...stateLines, '</flow_vs_observed>'].join('\n') : '',
     RUNTIME_RULES,
   ].filter(Boolean).join('\n');
@@ -156,7 +165,7 @@ export function buildRuntimeEvidence({ store, question, items = [], element, len
 }
 
 /** What a developer sees when there is nothing recorded for a question that asks about runtime. */
-export const NO_RUNTIME_NOTE = 'No execution was recorded for this question, so this answer comes from the code only. It says what the code can do, not what happened. To see what happened: run the app with `explain trace -- node server.js` and use Trace a click.';
+export const NO_RUNTIME_NOTE = 'No execution was recorded for this question, so this answer comes from the code only. It says what the code can do, not what happened. To see what happened: run the app with `mikiwame trace -- node server.js` and use Trace a click.';
 export const NO_RUNTIME_CONTEXT = '<runtime_evidence status="none">No execution was recorded for this question. Do not make claims about what ran, returned, failed or how long anything took. If asked, answer "not observed" and say how to record it.</runtime_evidence>';
 
 export { END };

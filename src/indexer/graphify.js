@@ -9,6 +9,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { redact } from './extract.js';
+import { withoutProviderSecrets } from '../safe-env.js';
 
 export const GRAPH_LOCATIONS = ['.graphify/graph.json', 'graphify-out/graph.json'];
 
@@ -31,7 +32,7 @@ export function runGraphify(root, { log = () => {} } = {}) {
   const cmd = graphifyCommand();
   if (!cmd) throw new Error('graphify is not installed. Install it with: pip install graphifyy   (or run without --graphify)');
   log('Building the graphify code graph (tree-sitter, local, no LLM)...');
-  execFileSync(cmd[0], [...cmd[1], 'update', root], { cwd: root, stdio: ['ignore', 'pipe', 'pipe'], timeout: 15 * 60_000, maxBuffer: 1e8 });
+  execFileSync(cmd[0], [...cmd[1], 'update', root], { cwd: root, env: withoutProviderSecrets(process.env), stdio: ['ignore', 'pipe', 'pipe'], timeout: 15 * 60_000, maxBuffer: 1e8 });
   const path = findGraph(root);
   if (!path) throw new Error('graphify ran but no graph.json was found.');
   return path;

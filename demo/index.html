@@ -11,6 +11,7 @@
     <button id="sub" onclick="document.getElementById('status').textContent='Subscribed!'">Subscribe</button>
     <p id="status"></p>
   </main>
-  <explain-widget></explain-widget>
+  <!-- unsafe-direct-browser: local experiment only. The key you type is readable by this page's scripts. Real use: server="/explain". -->
+  <explain-widget unsafe-direct-browser></explain-widget>
   <script type="module" src="../widget/explain-widget.js"></script>
 </body></html>

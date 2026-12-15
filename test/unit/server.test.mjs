@@ -120,7 +120,7 @@ test('server: rate limit, no AI configured, dev off, AI failure', async () => {
 test('CLI: index, ask --dry-run and overview --dry-run on a repo', () => {
   const cli = join(import.meta.dirname, '../../cli/explain.js');
   const out = join(mkdtempSync(join(tmpdir(), 'eib-ix-')), 'index.json');
-  assert.match(execFileSync('node', [cli, 'index', SHOP, '--out', out], { encoding: 'utf8' }), /Indexed \d+ files \(javascript/);
+  assert.match(execFileSync('node', [cli, 'index', SHOP, '--out', out], { encoding: 'utf8' }), /Read \d+ files in/);
   const askOut = execFileSync('node', [cli, 'ask', 'why', 'no', 'double', 'charge?', '--index', out, '--lens', 'why', '--dry-run'], { encoding: 'utf8' });
   assert.match(askOut, /Recorded reasons/);
   assert.match(askOut, /createSubscription/);

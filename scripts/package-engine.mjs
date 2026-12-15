@@ -11,7 +11,10 @@ import { join } from 'node:path';
 const ROOT = join(import.meta.dirname, '..');
 const exe = process.platform === 'win32' ? 'explain-engine.exe' : 'explain-engine';
 const key = `${process.platform}-${process.arch}`;
-const env = { ...process.env, PATH: `${join(homedir(), '.cargo', 'bin')}${process.platform === 'win32' ? ';' : ':'}${process.env.PATH}` };
+// The binary is published: it must not carry the path of the machine that built it (your user name, the cargo cache).
+// CARGO_ENCODED_RUSTFLAGS separates flags with \x1f, so folder names with spaces ("Jane Doe") are safe.
+const remap = [[join(homedir(), '.cargo'), '/cargo'], [join(homedir(), '.rustup'), '/rustup'], [ROOT, '/src'], [homedir(), '/home']].map(([from, to]) => `--remap-path-prefix=${from}=${to}`);
+const env = { ...process.env, CARGO_ENCODED_RUSTFLAGS: [...(process.env.CARGO_ENCODED_RUSTFLAGS ? [process.env.CARGO_ENCODED_RUSTFLAGS] : []), ...remap].join('\x1f'), PATH: `${join(homedir(), '.cargo', 'bin')}${process.platform === 'win32' ? ';' : ':'}${process.env.PATH}` };
 execFileSync('cargo', ['build', '--release', '--locked', '--manifest-path', join(ROOT, 'engine', 'Cargo.toml')], { stdio: 'inherit', env });
 const built = join(ROOT, 'engine', 'target', 'release', exe);
 const destDir = join(ROOT, 'engine', 'bin', key);

@@ -1,4 +1,4 @@
-// Builds the code knowledge index: `explain index` writes it to .explain/index.json.
+// Builds the code knowledge index: `mikiwame index` writes it to .explain/index.json.
 // Language-agnostic: any repo, any mix of languages. See languages.js to add one.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -57,7 +57,7 @@ const COMMON_NAMES = new Set(('get set has put add run call apply bind push pop 
   + 'setstate usestate useeffect usememo usecallback useref json text status sleep wait require import export default new super').split(' '));
 
 const SKIP_DIRS = new Set(['node_modules', '.git', '.hg', '.svn', 'dist', 'build', 'out', 'target', 'bin', 'obj', 'vendor', '.next', '.nuxt', '.svelte-kit', '.output', 'coverage', '__pycache__', '.venv', 'venv', 'env', '.tox', '.mypy_cache', '.pytest_cache', '.gradle', '.idea', '.vscode', 'Pods', 'DerivedData', '.dart_tool', '.explain', 'bower_components', 'jspm_packages', '.terraform', '.cache', 'tmp', 'logs', 'graphify-out', '.graphify']);
-export const SECRET_FILES = /(^|\/)(\.env(\..*)?|.*\.(pem|key|p12|pfx|jks|keystore|crt|cer)|id_[rd]sa.*|.*credentials.*|.*secrets?\.(json|ya?ml|toml|ini)|\.npmrc|\.pypirc|\.netrc)$/i;
+export const SECRET_FILES = /(^|\/)(\.env(\..*)?|.*\.(pem|key|p12|pfx|jks|keystore|crt|cer)|id_(?:rsa|dsa|ecdsa|ed25519).*|.*\.tfstate(?:\.backup)?|\.htpasswd|\.dockercfg|.*credentials.*|.*secrets?\.(json|ya?ml|toml|ini)|\.npmrc|\.pypirc|\.netrc)$/i;
 export const LOCKFILES = /(^|\/)(package-lock\.json|yarn\.lock|pnpm-lock\.yaml|Cargo\.lock|poetry\.lock|Gemfile\.lock|composer\.lock|go\.sum)$/;
 export const MAX_FILE_BYTES = 400_000;
 
@@ -338,7 +338,7 @@ export function buildIndex(root, { maxFiles = 5000, git = true, log = () => {} }
     version: INDEX_VERSION,
     name: basename(root),
     createdAt: new Date().toISOString(),
-    gitHead: git ? gitHead(root) : null, // lets `explain doctor` tell when the index is out of date
+    gitHead: git ? gitHead(root) : null, // lets `mikiwame doctor` tell when the index is out of date
     stats: { files: files.length, symbols: symbols.length, routes: routes.length, docs: docs.length, skipped: skipped.length, notIndexed: Math.max(0, all.length - paths.length), languages: langCount },
     skipped: skipped.slice(0, 500),
     hashes,

@@ -12,7 +12,7 @@ import { chmodSync, existsSync, renameSync } from 'node:fs';
 import { openDatabase, transaction } from '../knowledge/sqlite.js';
 import { validateManifest, validateSpan } from './schema.js';
 
-export const TRACE_SCHEMA_VERSION = 2;
+export const TRACE_SCHEMA_VERSION = 3;
 const MAX_BATCH = 2000;
 
 const MIGRATIONS = {
@@ -42,6 +42,10 @@ const MIGRATIONS = {
     ALTER TABLE traces ADD COLUMN name_rank INTEGER NOT NULL DEFAULT 1;
     ALTER TABLE traces ADD COLUMN name_t0 REAL NOT NULL DEFAULT 0;
     UPDATE traces SET name_t0 = t0;
+  `,
+  // v3: what a request looked like (redacted headers and bodies), for the investigation view.
+  3: `
+    ALTER TABLE spans ADD COLUMN net TEXT;
   `,
 };
 
@@ -152,9 +156,9 @@ export function createSqliteTraceStore({ path, hashes = () => undefined, maxTrac
           let a = agg.get(s.traceId);
           if (!a) { a = { n: 0, errors: 0, t0: Infinity, end: -Infinity, sources: new Set(), kinds: new Set(), requests: [], name: s.name, nameRank: 1, nameT0: Infinity, truncated: 0 }; agg.set(s.traceId, a); counts.set(s.traceId, q('SELECT COUNT(*) AS n FROM spans WHERE trace_id = ?').get(s.traceId).n); }
           if (counts.get(s.traceId) >= maxSpansPerTrace) { a.truncated++; reject('trace is full'); continue; }
-          const r = q('INSERT OR IGNORE INTO spans (trace_id, span_id, parent_id, kind, source, name, t0, dur_ms, outcome, file, line, fn, location_source, parent_known, pid, file_hash, attrs, error, args, ret) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+          const r = q('INSERT OR IGNORE INTO spans (trace_id, span_id, parent_id, kind, source, name, t0, dur_ms, outcome, file, line, fn, location_source, parent_known, pid, file_hash, attrs, error, args, ret, net) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
             .run(s.traceId, s.spanId, s.parentId, s.kind, s.source, s.name, s.t0, s.durMs, s.outcome, s.file ?? null, s.line ?? null, s.fn ?? null, s.locationSource ?? null, s.parentKnown === false ? 0 : 1, s.pid ?? null,
-              s.file ? (current[s.file] ?? null) : null, s.attrs ? JSON.stringify(s.attrs) : null, s.error ? JSON.stringify(s.error) : null, s.args ? JSON.stringify(s.args) : null, s.ret ? JSON.stringify(s.ret) : null);
+              s.file ? (current[s.file] ?? null) : null, s.attrs ? JSON.stringify(s.attrs) : null, s.error ? JSON.stringify(s.error) : null, s.args ? JSON.stringify(s.args) : null, s.ret ? JSON.stringify(s.ret) : null, s.net ? JSON.stringify(s.net) : null);
           accepted++;
           if (r.changes === 0) continue; // a re-sent span: already stored (idempotent)
           counts.set(s.traceId, counts.get(s.traceId) + 1);
@@ -193,7 +197,7 @@ export function createSqliteTraceStore({ path, hashes = () => undefined, maxTrac
         if (r.location_source) s.locationSource = r.location_source;
         if (!r.parent_known) s.parentKnown = false;
         if (r.pid != null) s.pid = r.pid;
-        for (const [k, col] of [['attrs', r.attrs], ['error', r.error], ['args', r.args], ['ret', r.ret]]) { const v = jparse(col); if (v !== undefined) s[k] = v; }
+        for (const [k, col] of [['attrs', r.attrs], ['error', r.error], ['args', r.args], ['ret', r.ret], ['net', r.net]]) { const v = jparse(col); if (v !== undefined) s[k] = v; }
         if (r.file && current && r.file_hash) s.stale = current[r.file] !== r.file_hash; // changed (or removed) since recording
         return s;
       });

@@ -16,7 +16,8 @@ export const REDACTED = '[REDACTED]';
 const PEM = /-----BEGIN ((?:[A-Z0-9]{1,20} ){0,4})PRIVATE KEY( BLOCK)?-----([\s\S]*?)(-----END \1PRIVATE KEY\2-----|$)/g;
 
 // Credentials inside connection strings: scheme://user:password@host
-const DSN = /\b([a-z][a-z0-9+.-]{1,20}:\/\/)([^\s:@/'"`<>]{0,128}):([^\s@/'"`<>]{1,256})@/gi;
+// The password may itself contain "@" or ":" ("app:p@ss@db"): it runs to the LAST "@" before the host.
+const DSN = /\b([a-z][a-z0-9+.-]{1,20}:\/\/)([^\s:@/'"`<>]{0,128}):([^\s/'"`<>]{1,256})@(?=[^\s@/'"`<>])/gi;
 const JWT = /\beyJ[A-Za-z0-9_-]{8,2000}\.eyJ[A-Za-z0-9_-]{8,4000}\.[A-Za-z0-9_-]{8,2000}/g;
 const AUTH_HEADER = /\b(Bearer|Basic|Token)([ \t]{1,4})([A-Za-z0-9\-._~+/]{16,2000}=*)/g;
 // HTTP headers that carry credentials, whatever their value looks like (a short session id is still a credential).
@@ -37,6 +38,7 @@ const PREFIXED = [
   /\bglpat-[A-Za-z0-9_-]{20,100}/g, // GitLab
   /\bxox[abposr]-[A-Za-z0-9-]{10,300}/g, // Slack
   /\bAIza[0-9A-Za-z_-]{35}\b/g, // Google API keys
+  /\bAQ\.[0-9A-Za-z_-]{30,}/g, // Google API keys, newer format
   /\bnpm_[A-Za-z0-9]{36}\b/g, // npm
   /\bpypi-[A-Za-z0-9_-]{50,300}/g, // PyPI
   /\bhf_[A-Za-z0-9]{30,100}\b/g, // Hugging Face
@@ -48,9 +50,9 @@ const PREFIXED = [
 const BASE64_LINE = /^([+\- ]?[ \t]{0,40})([A-Za-z0-9+/]{60,4000}={0,2})[ \t]*$/gm;
 
 // key = "value" / key: 'value' / "key": "value" / key => `value`, when the key names a secret.
-const QUOTED_KV = /([A-Za-z_$][\w$.-]{0,80})(["']?[ \t]{0,10}(?:=>|:=|[:=])[ \t]{0,10})(["'`])([^"'`\r\n]{8,500}?)\3/g;
+const QUOTED_KV = /([A-Za-z_$][\w$.-]{0,80})(["']?[ \t]{0,10}(?:=>|:=|[:=])[ \t]{0,10})(["'`])([^"'`\r\n]{4,500}?)\3/g;
 // key=value / key: value on its own line (.env, YAML, INI, shell), when the key names a secret.
-const BARE_KV = /^([ \t]{0,40}(?:export[ \t]+)?)([A-Za-z_][\w.-]{0,80})([ \t]{0,10}[:=][ \t]{0,10})([^\s'"`#]{8,500})[ \t]*$/gm;
+const BARE_KV = /^([ \t]{0,40}(?:export[ \t]+)?)([A-Za-z_][\w.-]{0,80})([ \t]{0,10}[:=][ \t]{0,10})([^\s'"`#]{4,500})[ \t]*$/gm;
 
 // key=value in the middle of a line (a pasted log line, a command, a query string): `password=hunter2 user=ana`.
 const INLINE_KV = /(?<![\w.-])([A-Za-z_][\w.-]{0,60})(=)([^\s&;,'"`<>\\]{6,300})/g;
@@ -87,6 +89,12 @@ function secretValue(v) {
   if (/^(?:x{3,}|\*{3,}|changeme|change_me|your[-_].*|<.*>|\.\.\.|placeholder|example|redacted|none|null|undefined|true|false)$/i.test(v)) return false;
   return true;
 }
+const TYPE_WORDS = new Set(['string', 'number', 'boolean', 'object', 'any', 'unknown', 'undefined', 'required', 'optional', 'password', 'secret', 'token', 'true', 'false', 'null', 'none']);
+/** On a config-style line (YAML, INI, .env: no trailing , or ;) a plain word after a secret name is a literal: `password: postgres`. */
+function configLiteral(v, key) {
+  if (/[;,]$/.test(v) || !/^[A-Za-z][A-Za-z0-9_-]*$/.test(v) || /^[A-Z][A-Z0-9_]*$/.test(v)) return false;
+  return !TYPE_WORDS.has(v.toLowerCase()) && squash(v) !== squash(key);
+}
 /** An unquoted value that looks like a literal, not like code (`req.body.password`, `getToken()`, `string;`). */
 function bareSecretValue(v) {
   if (!secretValue(v)) return false;
@@ -115,7 +123,7 @@ export function redactSecrets(text) {
   for (const re of PREFIXED) out = out.replace(re, () => hit(REDACTED));
   out = out.replace(QUOTED_KV, (m, key, sep, q, value) => (isSecretName(key) && secretValue(value) ? hit(`${key}${sep}${q}${REDACTED}${q}`) : m));
   out = out.replace(INLINE_KV, (m, key, sep, value) => (isSecretName(key) && bareSecretValue(value) ? hit(`${key}${sep}${REDACTED}`) : m));
-  out = out.replace(BARE_KV, (m, lead, key, sep, value) => (isSecretName(key) && bareSecretValue(value) ? hit(`${lead}${key}${sep}${REDACTED}`) : m));
+  out = out.replace(BARE_KV, (m, lead, key, sep, value) => (isSecretName(key) && (bareSecretValue(value) || (secretValue(value) && configLiteral(value, key))) ? hit(`${lead}${key}${sep}${REDACTED}`) : m));
   if (CUSTOM_NAMES.size) {
     // Declared sensitive: masked whatever the value's length or shape.
     const declared = (k) => CUSTOM_NAMES.has(squash(k));

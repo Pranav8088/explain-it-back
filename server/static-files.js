@@ -1,4 +1,4 @@
-// Serves a folder of frontend files next to the assistant (`explain serve --static <dir>`).
+// Serves a folder of frontend files next to the assistant (`mikiwame serve --static <dir>`).
 // It refuses anything that is not plainly a public file inside that folder: dot files and folders
 // (.git, .env, .explain), paths that leave the folder (also through symlinks), names that Windows
 // silently aliases ("file.", "file ", "file::$DATA"), and the files passed in `deny` (the code index

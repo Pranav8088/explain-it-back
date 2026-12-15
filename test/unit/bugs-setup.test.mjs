@@ -87,7 +87,7 @@ test('mergeGraph: confirms symbols, adds missed ones, adds calls, attaches ratio
   assert.match(overviewContext(index).context, /<modules source="graphify/);
 });
 
-test('real graphify, if installed: explain index --graphify builds and merges a tree-sitter graph', { skip: !graphifyCommand() && 'graphify not installed (pip install graphifyy)' }, () => {
+test('real graphify, if installed: mikiwame index --graphify builds and merges a tree-sitter graph', { skip: !graphifyCommand() && 'graphify not installed (pip install graphifyy)' }, () => {
   const d = shopRepo();
   const { index } = cmdIndex({ dir: d, graphify: true, log: quiet });
   assert.ok(index.graph.stats.matched > 10, JSON.stringify(index.graph.stats));
@@ -96,7 +96,7 @@ test('real graphify, if installed: explain index --graphify builds and merges a 
 });
 
 // ---------- bugs ----------
-test('explain bugs: current changes -> only touched functions, their diff, callers and signals on changed lines', async () => {
+test('mikiwame bugs: current changes -> only touched functions, their diff, callers and signals on changed lines', async () => {
   const d = shopRepo();
   cmdIndex({ dir: d, graphify: false, log: quiet });
   const f = join(d, 'server/services/billing.js');
@@ -121,7 +121,7 @@ test('explain bugs: current changes -> only touched functions, their diff, calle
   process.exitCode = before;
 });
 
-test('explain bugs: files, folders, features, multiple passes, and clear errors', async () => {
+test('mikiwame bugs: files, folders, features, multiple passes, and clear errors', async () => {
   const d = shopRepo();
   assert.match(await cmdBugs({ root: d, dryRun: true }), /No changes to check/);
   const file = await cmdBugs({ root: d, target: 'server/routes.js', dryRun: true });
@@ -141,10 +141,10 @@ test('explain bugs: files, folders, features, multiple passes, and clear errors'
 });
 
 // ---------- init / doctor ----------
-test('explain init: index, dev token, .gitignore and where to paste the widget, in one command', () => {
+test('mikiwame init: index, dev token, .gitignore and where to paste the widget, in one command', () => {
   const d = shopRepo();
   const logs = [];
-  const r = cmdInit({ dir: d, graphify: false, log: (m) => logs.push(m) });
+  const r = cmdInit({ dir: d, graphify: false, manual: true, log: (m) => logs.push(m) });
   assert.ok(existsSync(join(d, '.explain/index.json')));
   assert.equal(readFileSync(join(d, '.explain/dev-token'), 'utf8').trim(), r.token);
   assert.ok(r.token.length >= 20);
@@ -158,7 +158,7 @@ test('explain init: index, dev token, .gitignore and where to paste the widget, 
   assert.equal(readFileSync(join(d, '.gitignore'), 'utf8').match(/\.explain\//g).length, 1);
 });
 
-test('explain doctor: finds a stale index and a missing AI key, with fixes', async () => {
+test('mikiwame doctor: finds a stale index and a missing AI key, with fixes', async () => {
   const d = shopRepo();
   cmdInit({ dir: d, graphify: false, log: quiet });
   writeFileSync(join(d, 'new.js'), 'export const x = 1;\n');
@@ -173,8 +173,8 @@ test('explain doctor: finds a stale index and a missing AI key, with fixes', asy
     const text = logs.join('\n');
     assert.equal(problems, 1);
     assert.match(text, /✓ Code index: \d+ files/);
-    assert.match(text, /! Index is 1 commit behind HEAD\n    tip: run: explain index/);
-    assert.match(text, /✗ No AI provider configured\n    fix: set ANTHROPIC_API_KEY/);
+    assert.match(text, /! Index is 1 commit behind HEAD\n    Tip: run: mikiwame index/);
+    assert.match(text, /✗ No AI provider configured\n    Fix: set ANTHROPIC_API_KEY/);
     assert.match(text, /✓ Developer token configured/);
   } finally {
     process.exitCode = exit;
@@ -203,16 +203,20 @@ test('CLI: init and bugs are wired up', () => {
   const d = shopRepo();
   const cli = join(import.meta.dirname, '../../cli/explain.js');
   const out = execFileSync('node', [cli, 'init', d, '--no-graphify'], { encoding: 'utf8' });
-  assert.match(out, /Developer token: /);
-  const help = execFileSync('node', [cli, '--help'], { encoding: 'utf8' });
-  assert.match(help, /explain init/);
-  assert.match(help, /explain bugs --base main/);
+  assert.match(out, /Ready\. Next: npx mikiwame start/);
+  assert.doesNotMatch(out, /Developer token|embeddings|generation|call links/, 'a first-time user sees no internals');
+  const short = execFileSync('node', [cli, '--help'], { encoding: 'utf8' });
+  assert.match(short, /npx mikiwame start/);
+  assert.ok(short.split('\n').length < 40, 'the default help is one screen');
+  const help = execFileSync('node', [cli, 'help', '--all'], { encoding: 'utf8' });
+  assert.match(help, /mikiwame init/);
+  assert.match(help, /mikiwame bugs --base main/);
   const r = spawnSync('node', [cli, 'bugs', '--fail-on', 'nope'], { cwd: d, encoding: 'utf8' });
   assert.match(r.stderr, /--fail-on must be/);
   rmSync(d, { recursive: true, force: true });
 });
 
-test('explain bugs never scans dependencies or secrets, even if .gitignore forgot them', async () => {
+test('mikiwame bugs never scans dependencies or secrets, even if .gitignore forgot them', async () => {
   const d = shopRepo();
   mkdirSync(join(d, 'node_modules/some-lib'), { recursive: true });
   writeFileSync(join(d, 'node_modules/some-lib/index.js'), 'try { x() } catch (e) {}\n');

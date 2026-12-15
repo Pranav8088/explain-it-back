@@ -23,6 +23,7 @@ import { engineStatus, getEngineClient, stopEngine } from '../src/engine/index.j
 import { LEVELS } from '../src/trace/redact.js';
 import { openTraceStore } from '../src/trace/open.js';
 import { createConsentStore, disclosure, providerIdentity } from '../src/consent.js';
+import { withoutProviderSecrets } from '../src/safe-env.js';
 import { createHarness } from '../src/harness/index.js';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawn } from 'node:child_process';
@@ -33,11 +34,11 @@ export const DEFAULT_INDEX = '.explain/index.json';
  * @param {boolean|'auto'} [graphify]  true: build the graphify graph first; 'auto': use one if the repo has it; false: never
  * @param {string} [graph]             explicit path to a graphify graph.json
  */
-export function cmdIndex({ dir = '.', out, maxFiles = 5000, graphify = 'auto', graph, log = console.log }) {
+export function cmdIndex({ dir = '.', out, maxFiles = 5000, graphify = 'auto', graph, log = console.log, verbose = false }) {
   const root = resolve(dir);
   const outPath = resolve(out || join(root, DEFAULT_INDEX));
   const t = Date.now();
-  const index = buildIndex(root, { maxFiles, log });
+  const index = buildIndex(root, { maxFiles, log: verbose ? log : () => {} });
   let graphPath = graph ? resolve(graph) : null;
   if (!graphPath && graphify === true) graphPath = runGraphify(root, { log });
   // A graph found lying in the repo is optional: if it is broken, say so and index without it.
@@ -54,7 +55,7 @@ export function cmdIndex({ dir = '.', out, maxFiles = 5000, graphify = 'auto', g
     } catch (e) {
       if (!optionalGraph) throw new Error(`Cannot use the graphify graph ${graphPath}: ${e.message}`);
       delete index.graph;
-      merged = `  ignored the graphify graph at ${relative(root, graphPath)}: it could not be read (${e.message.split('\n')[0]}). Rebuild it with: explain index --graphify`;
+      merged = `  ignored the graphify graph at ${relative(root, graphPath)}: it could not be read (${e.message.split('\n')[0]}). Rebuild it with: mikiwame index --graphify`;
     }
   }
   mkdirSync(dirname(outPath), { recursive: true });
@@ -63,15 +64,18 @@ export function cmdIndex({ dir = '.', out, maxFiles = 5000, graphify = 'auto', g
   const tmp = `${outPath}.${process.pid}.tmp`;
   writeFileSync(tmp, JSON.stringify(index));
   renameSync(tmp, outPath);
-  const langs = Object.entries(index.stats.languages).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k} ${v}`).join(', ');
-  log(`Indexed ${index.stats.files} files (${langs}) in ${((Date.now() - t) / 1000).toFixed(1)}s`);
-  log(`  ${index.stats.symbols} functions/classes, ${index.calls.length} call links, ${index.routes.length} routes, ${index.clientCalls.length} frontend->API calls, ${index.docs.length} doc sections`);
-  if (merged) log(merged);
-  if (index.stats.skipped) log(`  not indexed: ${index.stats.skipped} file${index.stats.skipped === 1 ? '' : 's'} (${summarizeSkipped(index.skipped)}); the assistant cannot see ${index.stats.skipped === 1 ? 'it' : 'them'}`);
-  log(`  wrote ${outPath}`);
-  let ignored = false;
-  try { ignored = /^\.explain\/?\s*$/m.test(readFileSync(join(root, '.gitignore'), 'utf8')); } catch {}
-  log(`  It contains source code (secrets are redacted). Serve it only from your own server${ignored ? '.' : ', and add .explain/ to .gitignore so it is not committed.'}`);
+  const secs = ((Date.now() - t) / 1000).toFixed(1);
+  if (verbose) {
+    const langs = Object.entries(index.stats.languages).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k} ${v}`).join(', ');
+    log(`Indexed ${index.stats.files} files (${langs}) in ${secs}s`);
+    log(`  ${index.stats.symbols} functions/classes, ${index.calls.length} call links, ${index.routes.length} routes, ${index.clientCalls.length} frontend->API calls, ${index.docs.length} doc sections`);
+    if (merged) log(merged);
+    log(`  wrote ${outPath}`);
+  } else {
+    log(`Read ${index.stats.files} files in ${secs}s`);
+    if (merged.includes('ignored the graphify graph')) log(merged.trim());
+  }
+  if (index.stats.skipped) log(`  ${index.stats.skipped} file${index.stats.skipped === 1 ? '' : 's'} skipped (${summarizeSkipped(index.skipped)}), so the assistant cannot see ${index.stats.skipped === 1 ? 'it' : 'them'}`);
   return { index, outPath };
 }
 
@@ -86,7 +90,7 @@ export function loadIndex(path = DEFAULT_INDEX) {
   try {
     return JSON.parse(readFileSync(path, 'utf8'));
   } catch {
-    throw new Error(`No code index at ${path}. Run "explain index" in your repo first.`);
+    throw new Error(`No code index at ${path}. Run "mikiwame index" in your repo first.`);
   }
 }
 
@@ -96,17 +100,17 @@ export const setCliSendOnce = (v) => { cliSendOnce = !!v; };
 
 /**
  * Refuses to contact an external provider without consent. A model on this machine needs none. Consent is either stored
- * for this project (`explain consent grant`) or given for this one command (`--yes-send`). Having a key is not consent.
+ * for this project (`mikiwame consent grant`) or given for this one command (`--yes-send`). Having a key is not consent.
  */
 export function assertCliConsent(llm, { dir = '.explain' } = {}) {
   const identity = providerIdentity(llm);
   if (identity.local) return identity;
   const store = createConsentStore({ dir: resolve(dir) });
   if (cliSendOnce || store.status(identity).granted) return identity;
-  throw new Error(`Nothing was sent. This command would send your code and question to ${identity.name} (${identity.host}).\n${disclosure(identity)}\nTo allow it: run with --yes-send (this command only), or \`explain consent grant\` (this project). See what would be sent first with --dry-run.`);
+  throw new Error(`Nothing was sent. This command would send your code and question to ${identity.name} (${identity.host}).\n${disclosure(identity)}\nTo allow it: run with --yes-send (this command only), or \`mikiwame consent grant\` (this project). See what would be sent first with --dry-run.`);
 }
 
-/** `explain consent status|grant|revoke` */
+/** `mikiwame consent status|grant|revoke` */
 export function cmdConsent({ sub = 'status', indexPath, scope = 'project', log = console.log }) {
   const llm = llmFromEnv();
   const dir = dirname(resolve(indexPath || DEFAULT_INDEX));
@@ -116,7 +120,7 @@ export function cmdConsent({ sub = 'status', indexPath, scope = 'project', log =
     if (!llm) throw new Error('No AI provider is configured, so there is nothing to consent to.');
     if (scope !== 'project') throw new Error('From the command line only project consent can be stored (it lasts until you revoke it). Use --yes-send for a single command.');
     store.grant(identity, 'project');
-    log(`Consent stored for ${identity.name} (${identity.host}) in ${join(dir, 'consent.json')}. Revoke any time with: explain consent revoke`);
+    log(`Consent stored for ${identity.name} (${identity.host}) in your home folder (not in this project). Revoke any time with: mikiwame consent revoke`);
   } else if (sub === 'revoke') {
     const r = store.revoke(null);
     log(`Consent revoked (${r.revoked} grant${r.revoked === 1 ? '' : 's'} removed). Nothing will be sent until you consent again.`);
@@ -124,7 +128,7 @@ export function cmdConsent({ sub = 'status', indexPath, scope = 'project', log =
     const st = store.status(identity);
     log(llm ? `Provider: ${identity.name} (${identity.host})${identity.local ? ' — on this machine, nothing leaves it' : ''}\nConsent: ${st.granted ? (st.scope === 'local' ? 'not needed' : `granted (${st.scope}) ${st.grantedAt ? new Date(st.grantedAt).toISOString() : ''}`) : 'NOT granted: no command sends anything to it'}` : 'No AI provider is configured: nothing is sent anywhere.');
     log(disclosure(identity));
-  } else throw new Error('Usage: explain consent status|grant|revoke');
+  } else throw new Error('Usage: mikiwame consent status|grant|revoke');
 }
 
 function llmOrThrow() {
@@ -136,9 +140,9 @@ function llmOrThrow() {
 }
 
 export async function cmdAsk({ question, indexPath, lens = 'explain', dryRun, model, knowledge = true, fresh = false, log = () => {} }) {
-  if (!question) throw new Error('Usage: explain ask "how does checkout work?"');
+  if (!question) throw new Error('Usage: mikiwame ask "how does checkout work?"');
   if (!LENSES[lens] || lens === 'quiz') throw new Error(`--lens must be one of: ${Object.keys(LENSES).filter((l) => l !== 'quiz').join(', ')}`);
-  // With a knowledge graph next to the index (explain index builds one on Node >= 22.5), answer from it.
+  // With a knowledge graph next to the index (mikiwame index builds one on Node >= 22.5), answer from it.
   const kdir = dirname(resolve(indexPath || DEFAULT_INDEX));
   if (knowledge && lens !== 'bugs' && KnowledgeEngine.available() && hasKnowledge(kdir)) {
     const engine = openKnowledge({ dir: kdir, root: dirname(kdir) });
@@ -201,8 +205,8 @@ export async function cmdOverview({ indexPath, dryRun, model }) {
 const LOOPBACK_HOSTS = ['127.0.0.1', 'localhost', '::1'];
 
 /** Standalone server: the assistant API + widget, and optionally a static folder (your built frontend). */
-export function cmdServe({ indexPath, port = 4500, host = '127.0.0.1', dev, devToken, cors, staticDir, log = console.log }) {
-  // The token `explain init` saved next to the index, unless one was given.
+export function cmdServe({ indexPath, port = 4500, host = '127.0.0.1', dev, devToken, cors, staticDir, log = console.log, verbose = false }) {
+  // The token `mikiwame init` saved next to the index, unless one was given.
   const tokenFile = join(dirname(resolve(indexPath)), 'dev-token');
   if (!devToken) {
     try { devToken = readFileSync(tokenFile, 'utf8').trim() || undefined; } catch (e) { if (e.code !== 'ENOENT') throw new Error(`Cannot read the developer token at ${tokenFile}: ${e.message}`); }
@@ -229,12 +233,18 @@ export function cmdServe({ indexPath, port = 4500, host = '127.0.0.1', dev, devT
     server.listen(port, host, () => {
       server.off('error', startFailed);
       const llm = llmFromEnv();
-      log(`toki on http://${host}:${server.address().port}`);
-      log(`  widget:   <explain-widget server="http://${host}:${server.address().port}/explain"></explain-widget>`);
-      log(`            <script type="module" src="http://${host}:${server.address().port}/explain/widget/explain-widget.js"></script>`);
-      log(`  index:    ${indexPath}`);
-      log(`  AI:       ${!llm ? 'NOT CONFIGURED (set GEMINI_API_KEY, OPENAI_API_KEY, ANTHROPIC_API_KEY or OPENAI_BASE_URL)' : llmProblem(llm) ? `NOT USABLE: ${llmProblem(llm)}` : `${llm.providerName || llm.provider} ${llm.model}${llm.baseUrl ? ` @ ${llm.baseUrl}` : ''}`}`);
-      log(`  access:   ${mode}${mode === 'open' ? ' (only for requests from this computer to localhost; use a dev token to share it)' : ''}`);
+      const where = `http://${host}:${server.address().port}`;
+      const aiLine = !llm ? 'not set. Everything except AI answers works. Add a key with: npx mikiwame provider' : llmProblem(llm) ? `cannot be used: ${llmProblem(llm)}` : `${llm.providerName || llm.provider} (${llm.model})${llm.baseUrl ? ` @ ${llm.baseUrl}` : ''}`;
+      log(`mikiwame running at ${where}`);
+      log(`  AI      ${aiLine}`);
+      if (mode === 'token') log('  Access  needs the developer token in .explain/dev-token (enter it in the chat settings)');
+      if (verbose) {
+        log(`  Widget  <script type="module" src="${where}/explain/widget/explain-widget.js"></script>`);
+        log(`          <explain-widget server="${where}/explain"></explain-widget>`);
+        log(`  Index   ${indexPath}`);
+        log(`  Access  ${mode}${mode === 'open' ? ' (only requests from this computer)' : ''}`);
+      }
+      log('  Stop    Ctrl+C        Help  npx mikiwame help');
       ok(server);
     });
   });
@@ -281,7 +291,7 @@ export function changedLines(root, base) {
     if (base) from = git(root, ['merge-base', base, 'HEAD']).trim();
     else git(root, ['rev-parse', '--verify', 'HEAD']);
   } catch {
-    throw new Error(base ? `Cannot compare with "${base}". Is it a branch or commit in this repo?` : 'This folder is not a git repo with at least one commit. Use: explain bugs <file>');
+    throw new Error(base ? `Cannot compare with "${base}". Is it a branch or commit in this repo?` : 'This folder is not a git repo with at least one commit. Use: mikiwame bugs <file>');
   }
   // Fixed prefixes: a user's diff.noprefix / diff.mnemonicPrefix setting must not change how paths are read.
   const diff = git(root, [...DIFF_ARGS, from]);
@@ -408,7 +418,7 @@ export async function cmdBugs({ target, base, indexPath, dryRun, failOn, passes 
   const unreadable = [];
 
   if (target && !existsSync(resolve(root, target))) {
-    if (!index) throw new Error(`"${target}" is not a file, and there is no code index to search. Run "explain index" first, or pass a file path.`);
+    if (!index) throw new Error(`"${target}" is not a file, and there is no code index to search. Run "mikiwame index" first, or pass a file path.`);
     const r = retrieveForDev(index, { question: target, signals: true });
     jobs.push({ question: `Find bugs in: ${target}`, context: r.context, sources: r.sources, shown: r.shown });
   } else {
@@ -419,7 +429,7 @@ export async function cmdBugs({ target, base, indexPath, dryRun, failOn, passes 
     if (target) {
       const abs = resolve(root, target);
       const rel = relative(root, abs).split(sep).join('/');
-      if (rel.startsWith('..') || isAbsolute(rel)) throw new Error(`"${target}" is outside ${root}. Run explain bugs from that project (or pass --root).`);
+      if (rel.startsWith('..') || isAbsolute(rel)) throw new Error(`"${target}" is outside ${root}. Run mikiwame bugs from that project (or pass --root).`);
       let list;
       if (statSync(abs).isDirectory()) {
         try {
@@ -434,7 +444,7 @@ export async function cmdBugs({ target, base, indexPath, dryRun, failOn, passes 
       question = `Find bugs in ${target}.`;
     } else {
       const { changed, diff } = changedLines(root, base);
-      if (!changed.size) return 'No changes to check. (Use "explain bugs <file>" for a file, or --base main for your whole branch.)';
+      if (!changed.size) return 'No changes to check. (Use "mikiwame bugs <file>" for a file, or --base main for your whole branch.)';
       files = changed;
       only = changed;
       diffSections = diffByFile(diff);
@@ -456,7 +466,7 @@ export async function cmdBugs({ target, base, indexPath, dryRun, failOn, passes 
   }
 
   const tail = notChecked.length
-    ? `\n\nNot checked (still too much after ${jobs.length} passes; use --passes <n> or "explain bugs <file>"):\n${notChecked.map((f) => `  ${f}`).join('\n')}`
+    ? `\n\nNot checked (still too much after ${jobs.length} passes; use --passes <n> or "mikiwame bugs <file>"):\n${notChecked.map((f) => `  ${f}`).join('\n')}`
     : '';
   const cut = (partial.length ? `\n\nOnly partly checked (file too big for one pass): ${partial.join(', ')}` : '')
     + (unreadable.length ? `\n\nCould not read, so not checked: ${unreadable.join(', ')}` : '');
@@ -540,12 +550,12 @@ export function detectFrontend(root) {
   return html ? { framework: 'HTML', file: html, hint: 'before </body>' } : null;
 }
 
-function ensureGitignore(root, entries) {
+export function ensureGitignore(root, entries) {
   const path = join(root, '.gitignore');
   let text = '';
   try { text = readFileSync(path, 'utf8'); } catch {}
   const missing = entries.filter((e) => !text.split(/\r?\n/).some((l) => l.trim() === e || l.trim() === e.replace(/\/$/, '')));
-  if (missing.length) appendFileSync(path, `${text && !text.endsWith('\n') ? '\n' : ''}# toki\n${missing.join('\n')}\n`);
+  if (missing.length) appendFileSync(path, `${text && !text.endsWith('\n') ? '\n' : ''}# mikiwame\n${missing.join('\n')}\n`);
   return missing;
 }
 
@@ -553,21 +563,21 @@ export function readDevToken(root) {
   try { return readFileSync(join(root, TOKEN_FILE), 'utf8').trim() || null; } catch { return null; }
 }
 
-/** `explain init`: everything a repo needs, in one command. */
-export function cmdInit({ dir = '.', graphify, log = console.log, port = 4500 }) {
+/** `mikiwame init`: everything a repo needs, in one command. */
+export function cmdInit({ dir = '.', graphify, log = console.log, port = 4500, verbose = false, manual = false }) {
   const root = resolve(dir);
-  log(`Setting up toki in ${root}\n`);
+  const detail = verbose ? log : () => {};
   const canGraphify = graphify !== false && !!graphifyCommand();
-  log(canGraphify ? '1. Indexing your code (with graphify for a precise tree-sitter map)…' : '1. Indexing your code…');
+  detail(`Setting up mikiwame in ${root}`);
   let result;
+  const quiet = (m) => { if (verbose || / skipped \(|ignored the graphify/.test(m)) log('  ' + m.trim()); else if (/^Read \d+ files/.test(m)) log('\u2713 ' + m.trim()); };
   try {
-    result = cmdIndex({ dir: root, graphify: canGraphify ? true : 'auto', log: (m) => log('   ' + m.trim()) });
+    result = cmdIndex({ dir: root, graphify: canGraphify ? true : 'auto', log: quiet, verbose });
   } catch (e) {
     if (!canGraphify) throw e;
-    log(`   graphify failed (${e.message.split('\n')[0]}); indexing without it.`);
-    result = cmdIndex({ dir: root, graphify: false, log: (m) => log('   ' + m.trim()) });
+    detail(`  graphify failed (${e.message.split('\n')[0]}); indexing without it.`);
+    result = cmdIndex({ dir: root, graphify: false, log: quiet, verbose });
   }
-  if (!canGraphify) log('   Tip: `pip install graphifyy` and run `explain index --graphify` for a more precise code map.');
 
   let token = process.env.EXPLAIN_DEV_TOKEN || readDevToken(root);
   if (!token) {
@@ -576,72 +586,60 @@ export function cmdInit({ dir = '.', graphify, log = console.log, port = 4500 })
     writeFileSync(join(root, TOKEN_FILE), token + '\n');
   }
   const added = ensureGitignore(root, ['.explain/', ...(existsSync(join(root, 'graphify-out')) ? ['graphify-out/'] : [])]);
-  log(`\n2. Developer token: ${token}`);
-  log(`   Saved in ${TOKEN_FILE}${added.length ? ` (added ${added.join(', ')} to .gitignore)` : ''}. Share it only with your team; they enter it in the widget (⚙).`);
-
-  const llm = llmFromEnv();
-  log('\n3. AI provider:');
-  if (llm && !llmProblem(llm)) log(`   ✓ ${llm.providerName || llm.provider} ${llm.model}${llm.baseUrl ? ` @ ${llm.baseUrl}` : ''}`);
-  else {
-    log('   ✗ none yet. Set ONE of these where the server runs (or run `explain provider`):');
-    log('     GEMINI_API_KEY=...         (Google Gemini)');
-    log('     OPENAI_API_KEY=...         (OpenAI)');
-    log('     ANTHROPIC_API_KEY=...      (Claude)');
-    log('     OPENAI_BASE_URL=http://localhost:11434/v1   (Ollama or any OpenAI-compatible server)');
-  }
+  if (verbose) log(`  Developer token: ${token} (saved in ${TOKEN_FILE}${added.length ? `; added ${added.join(', ')} to .gitignore` : ''}). Keep it private.`);
 
   const fe = detectFrontend(root);
-  log('\n4. Add the widget to your app' + (fe ? ` (${fe.framework}: ${fe.file || 'your main HTML page'}, ${fe.hint}):` : ' (your main HTML page, before </body>):'));
-  log(`   <script type="module" src="http://localhost:${port}/explain/widget/explain-widget.js"></script>`);
-  log(`   <explain-widget server="http://localhost:${port}/explain"></explain-widget>`);
-
-  log('\n5. Start the assistant:');
-  log(`   npx toki serve --cors http://localhost:3000     (use your app's URL)`);
-  log('\nAlso try:  explain ask "how does login work?"   ·   explain bugs   ·   explain overview   ·   explain doctor');
+  if (manual) {
+    log('\nTo add the chat icon yourself instead of using `mikiwame start`' + (fe ? ` (${fe.framework}: ${fe.file || 'your main HTML page'}, ${fe.hint}):` : ' (your main HTML page, before </body>):'));
+    log(`  <script type="module" src="http://localhost:${port}/explain/widget/explain-widget.js"></script>`);
+    log(`  <explain-widget server="http://localhost:${port}/explain"></explain-widget>`);
+    log('then run: npx mikiwame serve --cors <your app URL>');
+  }
+  log('\u2713 Ready. Next: npx mikiwame start');
   return { token, outPath: result.outPath, frontend: fe };
 }
 
-/** `explain doctor`: checks the setup and says exactly how to fix each problem. */
+/** `mikiwame doctor`: checks the setup and says exactly how to fix each problem. */
 export async function cmdDoctor({ dir = '.', indexPath, ping = false, log = console.log }) {
   const root = resolve(dir);
   const ixPath = resolve(indexPath || join(root, DEFAULT_INDEX));
   let problems = 0;
   const ok = (m) => log(`✓ ${m}`);
-  const bad = (m, fix) => { problems++; log(`✗ ${m}${fix ? `\n    fix: ${fix}` : ''}`); };
-  const warn = (m, fix) => log(`! ${m}${fix ? `\n    tip: ${fix}` : ''}`);
+  const bad = (m, fix) => { problems++; log(`✗ ${m}${fix ? `\n    Fix: ${fix}` : ''}`); };
+  const warn = (m, fix) => log(`! ${m}${fix ? `\n    Tip: ${fix}` : ''}`);
 
   const major = Number(process.versions.node.split('.')[0]);
   if (major >= 20) ok(`Node ${process.versions.node}`); else bad(`Node ${process.versions.node} is too old`, 'install Node 20 or newer');
 
   let index = null;
   try { index = JSON.parse(readFileSync(ixPath, 'utf8')); } catch {}
-  if (!index) bad(`No code index at ${ixPath}`, 'run: explain init   (or explain index)');
+  if (!index) bad('Your code has not been read yet', 'run: npx mikiwame start');
   else {
     const langs = Object.entries(index.stats.languages).map(([k, v]) => `${k} ${v}`).join(', ');
     ok(`Code index: ${index.stats.files} files (${langs}), ${index.stats.symbols} functions/classes, ${index.routes.length} routes`);
     const days = (Date.now() - Date.parse(index.createdAt)) / 864e5;
     let behind = null;
     if (index.gitHead) { try { behind = Number(git(root, ['rev-list', '--count', `${index.gitHead}..HEAD`]).trim()); } catch {} }
-    if (behind) warn(`Index is ${behind} commit${behind === 1 ? '' : 's'} behind HEAD`, 'run: explain index   (or add it to a git hook / CI)');
-    else if (days > 14) warn(`Index is ${Math.round(days)} days old`, 'run: explain index');
+    if (behind) warn(`Index is ${behind} commit${behind === 1 ? '' : 's'} behind HEAD`, 'run: mikiwame index   (or add it to a git hook / CI)');
+    else if (days > 14) warn(`Index is ${Math.round(days)} days old`, 'run: mikiwame index');
     // Commits are not the whole story: uncommitted edits move code too, and then cited line numbers are wrong.
     const stale = staleFiles(root, index);
-    if (stale.unknown) warn('Index has no file fingerprints, so changed files cannot be detected', 'run: explain index');
+    if (stale.unknown) warn('Index has no file fingerprints, so changed files cannot be detected', 'run: mikiwame index');
     else if (stale.changed.length || stale.missing.length) {
       const list = [...stale.changed, ...stale.missing.map((p) => `${p} (deleted)`)];
-      warn(`${list.length} indexed file${list.length === 1 ? ' has' : 's have'} changed since indexing, so line numbers in answers may be off: ${list.slice(0, 5).join(', ')}${list.length > 5 ? ', …' : ''}`, 'run: explain index');
+      warn(`${list.length} indexed file${list.length === 1 ? ' has' : 's have'} changed since indexing, so line numbers in answers may be off: ${list.slice(0, 5).join(', ')}${list.length > 5 ? ', …' : ''}`, 'run: mikiwame index');
     }
     if (index.stats.skipped) warn(`${index.stats.skipped} file${index.stats.skipped === 1 ? ' was' : 's were'} found but not indexed (${summarizeSkipped(index.skipped)})`, 'the assistant cannot see them; see "skipped" in the index');
     if (index.stats.notIndexed) warn(`${index.stats.notIndexed} files were left out by --max-files`, 'raise --max-files to index them');
-    if ((index.version || 1) < INDEX_VERSION) warn('Index was built by an older version of toki', 'run: explain index');
+    if ((index.version || 1) < INDEX_VERSION) warn('Index was built by an older version of mikiwame', 'run: mikiwame index');
     if (index.graph) ok(`graphify graph merged: ${index.graph.stats.added} extra symbols, ${index.graph.stats.calls} extra calls, ${index.graph.communities.length} modules`);
   }
   const g = graphifyCommand();
-  if (g) ok('graphify installed' + (index && !index.graph ? ' (not used yet: run explain index --graphify)' : ''));
-  else warn('graphify not installed (optional)', 'pip install graphifyy   for a more precise tree-sitter code map');
+  if (g) ok('graphify installed' + (index && !index.graph ? ' (not used yet: run mikiwame index --graphify)' : ''));
+  else if (!process.env.EXPLAIN_QUIET_DOCTOR) log('  (optional) pip install graphifyy gives a more precise code map');
 
   const llm = llmFromEnv();
-  if (!llm) bad('No AI provider configured', 'set ANTHROPIC_API_KEY, GEMINI_API_KEY, OPENAI_API_KEY, or OPENAI_BASE_URL (or run: explain provider)');
+  if (!llm) bad('No AI provider configured', 'set ANTHROPIC_API_KEY, GEMINI_API_KEY, OPENAI_API_KEY, or OPENAI_BASE_URL (or run: mikiwame provider)');
   else if (llmProblem(llm)) bad(`AI provider settings do not work: ${llmProblem(llm)}`, 'set the matching key/baseUrl, or remove EXPLAIN_PROVIDER to pick from the keys you have');
   else {
     ok(`AI provider: ${llm.providerName || llm.provider} ${llm.model}${llm.baseUrl ? ` @ ${llm.baseUrl}` : ''}`);
@@ -666,13 +664,12 @@ export async function cmdDoctor({ dir = '.', indexPath, ping = false, log = cons
   }
 
   if (process.env.EXPLAIN_DEV_TOKEN || readDevToken(root)) ok('Developer token configured');
-  else warn('No developer token: the server only answers requests from localhost', 'run: explain init   (creates .explain/dev-token)');
 
   let gi = '';
   try { gi = readFileSync(join(root, '.gitignore'), 'utf8'); } catch {}
   if (!/^\.explain\/?\s*$/m.test(gi)) warn('.explain/ is not in .gitignore (the index contains source code and the dev token)', 'add ".explain/" to .gitignore');
 
-  log(problems ? `\n${problems} problem${problems === 1 ? '' : 's'} to fix.` : '\nAll good.');
+  log(problems ? `\n${problems} thing${problems === 1 ? '' : 's'} to fix.` : '\nAll good.');
   if (problems) process.exitCode = 1;
   return problems;
 }
@@ -698,7 +695,7 @@ export function formatAnswer(r) {
     out.push('', `Citations: ${c.valid}/${c.valid + c.outside + c.invalid} point at the evidence${bad.length ? ` — NOT verified: ${bad.map((x) => `${x.text} (${x.status.replace('_', ' ')})`).join(', ')}` : ''}`);
   }
   if (ev.confidence) out.push(`Confidence: ${ev.confidence.level} (${ev.confidence.reasons?.join('; ') || ev.confidence.score})`);
-  if (r.answerId && !ev.reused) out.push(`Answer #${r.answerId} is unverified. If it is right: explain knowledge verify ${r.answerId}`);
+  if (r.answerId && !ev.reused) out.push(`Answer #${r.answerId} is unverified. If it is right: mikiwame knowledge verify ${r.answerId}`);
   return out.join('\n');
 }
 
@@ -706,21 +703,22 @@ export function formatAnswer(r) {
  * Builds or updates .explain/knowledge.db (incremental by default). Returns null when this Node has no node:sqlite.
  * @param {{dir?: string, indexPath?: string, full?: boolean, maxFiles?: number, graph?: string|false|null}} o
  */
-export async function cmdKnowledgeBuild({ dir = '.', indexPath, full = false, maxFiles = 200_000, graph = null, log = console.log }) {
-  if (!KnowledgeEngine.available()) { log(`  knowledge graph: skipped. ${KnowledgeEngine.unavailableReason()}`); return null; }
+export async function cmdKnowledgeBuild({ dir = '.', indexPath, full = false, maxFiles = 200_000, graph = null, log = console.log, verbose = false }) {
+  if (!KnowledgeEngine.available()) { if (verbose) log(`  knowledge graph: skipped. ${KnowledgeEngine.unavailableReason()}`); return null; }
+  const say = verbose ? log : () => {};
   const root = resolve(dir);
   const kdir = dirname(resolve(indexPath || join(root, DEFAULT_INDEX)));
   const engine = openKnowledge({ dir: kdir, root });
   try {
-    const s = await engine.build({ full, maxFiles, graph, log: (m) => log(m) });
+    const s = await engine.build({ full, maxFiles, graph, log: (m) => say(m) });
     const f = s.files;
     const prov = Object.entries(s.byProvenance || {}).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${k} ${v}`).join(', ');
-    log(`Knowledge graph generation ${s.generation} (${s.mode}${s.noChanges ? ', no changes' : ''}) in ${(s.ms / 1000).toFixed(1)}s`);
-    log(`  files: ${f.indexed} indexed (${f.added} added, ${f.changed} changed, ${f.deleted} deleted, ${f.renamed} renamed, ${f.unchanged} unchanged), ${f.skipped} not indexed`);
-    log(`  ${s.entities} entities, ${s.edges} relationships (${prov || 'none'}); ${s.ambiguous} ambiguous, ${s.unresolved} unresolved`);
-    log(`  embeddings (${s.embeddings.model || 'off'}): ${s.embeddings.computed} computed, ${s.embeddings.cached} reused${s.embeddings.error ? `, unavailable: ${s.embeddings.error}` : ''}`);
-    if (s.staleAnswers) log(`  ${s.staleAnswers} remembered answer(s) became stale because their code changed`);
-    log(`  wrote ${join(kdir, 'knowledge.db')}`);
+    say(`Knowledge graph generation ${s.generation} (${s.mode}${s.noChanges ? ', no changes' : ''}) in ${(s.ms / 1000).toFixed(1)}s`);
+    say(`  files: ${f.indexed} indexed (${f.added} added, ${f.changed} changed, ${f.deleted} deleted, ${f.renamed} renamed, ${f.unchanged} unchanged), ${f.skipped} not indexed`);
+    say(`  ${s.entities} entities, ${s.edges} relationships (${prov || 'none'}); ${s.ambiguous} ambiguous, ${s.unresolved} unresolved`);
+    say(`  embeddings (${s.embeddings.model || 'off'}): ${s.embeddings.computed} computed, ${s.embeddings.cached} reused${s.embeddings.error ? `, unavailable: ${s.embeddings.error}` : ''}`);
+    if (s.staleAnswers) say(`  ${s.staleAnswers} remembered answer(s) became stale because their code changed`);
+    say(`  wrote ${join(kdir, 'knowledge.db')}`);
     return s;
   } finally { engine.close(); }
 }
@@ -751,17 +749,17 @@ export function cmdKnowledgeWatch({ dir = '.', indexPath, log = console.log, deb
 import { watch as fsWatch } from 'node:fs';
 const require_watch = () => fsWatch;
 
-/** explain knowledge <status|gaps|uncertain|unindexed|unexplained|stale|questions|verify|reject|show> */
+/** mikiwame knowledge <status|gaps|uncertain|unindexed|unexplained|stale|questions|verify|reject|show> */
 export function cmdKnowledge({ sub = 'status', arg, indexPath, answerId, log = console.log }) {
   if (!KnowledgeEngine.available()) throw new Error(KnowledgeEngine.unavailableReason());
   const kdir = dirname(resolve(indexPath || DEFAULT_INDEX));
-  if (!hasKnowledge(kdir)) throw new Error(`No knowledge graph in ${kdir}. Run: explain index`);
+  if (!hasKnowledge(kdir)) throw new Error(`No knowledge graph in ${kdir}. Run: mikiwame index`);
   const engine = openKnowledge({ dir: kdir, root: dirname(kdir) });
   try {
     const kind = { gaps: 'missing', missing: 'missing', uncertain: 'uncertain', unindexed: 'unindexed', unexplained: 'unexplained', stale: 'stale', status: 'status' }[sub];
     if (kind) return engine.report(kind, { answerId: answerId ?? (arg ? Number(arg) : undefined) });
     if (sub === 'verify' || sub === 'reject') {
-      if (!arg) throw new Error(`Usage: explain knowledge ${sub} <answer id>`);
+      if (!arg) throw new Error(`Usage: mikiwame knowledge ${sub} <answer id>`);
       const r = engine.feedback(Number(arg), sub === 'verify' ? 'confirm' : 'reject', { by: 'cli' });
       return r.ok ? `Answer #${arg} is now ${r.status}.` : `Answer #${arg} not promoted: ${r.reason}`;
     }
@@ -775,12 +773,12 @@ export function cmdKnowledge({ sub = 'status', arg, indexPath, answerId, log = c
       const f = engine.memory.freshness(a.id);
       return [`Answer #${a.id} — ${a.status}, citations ${a.citation_status}, confidence ${a.confidence}`, `Evidence: ${f.fresh ? 'unchanged' : 'CHANGED: ' + f.reasons.join('; ')}`, '', a.text].join('\n');
     }
-    throw new Error('Usage: explain knowledge status|gaps [id]|uncertain [id]|unindexed|unexplained [id]|stale|questions|show <id>|verify <id>|reject <id>');
+    throw new Error('Usage: mikiwame knowledge status|gaps [id]|uncertain [id]|unindexed|unexplained [id]|stale|questions|show <id>|verify <id>|reject <id>');
   } finally { engine.close(); }
 }
 
 
-// ---------- explain trace: run an app with execution recording ----------
+// ---------- mikiwame trace: run an app with execution recording ----------
 const NODE_LIKE = /^(node|nodejs|npm|npx|pnpm|yarn|tsx|ts-node|nodemon|bun)(\.exe|\.cmd)?$/i;
 
 /**
@@ -788,13 +786,13 @@ const NODE_LIKE = /^(node|nodejs|npm|npx|pnpm|yarn|tsx|ts-node|nodemon|bun)(\.ex
  * it loads and sends spans to the explain server. Returns the app's exit code.
  */
 export async function cmdTrace({ command, level = 'basic', sample, server = 'http://127.0.0.1:4500', exclude, propagate, indexPath, log = console.log, env = process.env }) {
-  if (!command?.length) throw new Error('Usage: explain trace [--level basic|detailed|values] -- <command>   e.g.  explain trace -- node server.js');
+  if (!command?.length) throw new Error('Usage: mikiwame trace [--level basic|detailed|values] -- <command>   e.g.  mikiwame trace -- node server.js');
   if (!LEVELS.includes(level) || level === 'off') throw new Error(`--level must be one of: ${LEVELS.filter((l) => l !== 'off').join(', ')}`);
   if (sample !== undefined && !(Number(sample) >= 0 && Number(sample) <= 1)) throw new Error('--sample must be a number from 0 to 1.');
   const base = String(server).replace(/\/+$/, '');
   const ingest = `${base}/explain/trace/ingest`;
   const root = process.cwd();
-  // The token `explain init` saved next to the index, or the environment's.
+  // The token `mikiwame init` saved next to the index, or the environment's.
   const token = env.EXPLAIN_DEV_TOKEN || readDevToken(root) || undefined;
   const exe = command[0].split(/[\\/]/).pop();
   if (!NODE_LIKE.test(exe)) log(`Warning: "${exe}" is not a Node command. Only Node.js code is instrumented today; if it starts a Node process, that process is traced.`);
@@ -806,14 +804,14 @@ export async function cmdTrace({ command, level = 'basic', sample, server = 'htt
     if (!cfg.unlocked) log(`Warning: ${base} did not accept this machine (${cfg.access === 'off' ? 'developer access is off' : 'it needs the developer token'}); spans will be refused.`);
     else log(`Recording to ${base} (level ${level}). Open the widget to inspect traces.`);
   } catch (e) {
-    log(`Warning: no explain server at ${base} (${e.cause?.code || e.message}). Start it with: explain serve. The app runs, and recorded spans are held briefly and then dropped.`);
+    log(`Warning: no explain server at ${base} (${e.cause?.code || e.message}). Start it with: mikiwame serve. The app runs, and recorded spans are held briefly and then dropped.`);
   }
   const register = pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'trace', 'register.js')).href;
   const nodeOptions = `${env.NODE_OPTIONS ? `${env.NODE_OPTIONS} ` : ''}--import=${register}`;
   const child = spawn(command[0], command.slice(1), {
     stdio: 'inherit', shell: process.platform === 'win32' && /\.(cmd|bat)$/i.test(command[0]),
     env: {
-      ...env, NODE_OPTIONS: nodeOptions, EXPLAIN_TRACE_LEVEL: level, EXPLAIN_TRACE_ROOT: root, EXPLAIN_TRACE_SINK: ingest,
+      ...withoutProviderSecrets(env), NODE_OPTIONS: nodeOptions, EXPLAIN_TRACE_LEVEL: level, EXPLAIN_TRACE_ROOT: root, EXPLAIN_TRACE_SINK: ingest,
       ...(token ? { EXPLAIN_TRACE_TOKEN: token } : {}), ...(sample !== undefined ? { EXPLAIN_TRACE_SAMPLE: String(sample) } : {}),
       ...(exclude ? { EXPLAIN_TRACE_EXCLUDE: exclude } : {}), ...(propagate ? { EXPLAIN_TRACE_PROPAGATE: propagate } : {}),
     },

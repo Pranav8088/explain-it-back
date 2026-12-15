@@ -70,6 +70,8 @@ try {
     await page.waitForFunction(() => document.querySelector('explain-widget').shadowRoot.querySelector('#log').textContent.includes('It subscribes you.'));
     assert.equal(await page.locator('#status').innerText(), '', 'picker swallowed the click');
     assert.equal(seen.headers['x-api-key'], 'sk-test-123');
+    assert.equal(await page.evaluate(() => JSON.stringify({ ...localStorage, ...sessionStorage }).includes('sk-test-123')), false, 'the key is never written to localStorage or sessionStorage');
+    assert.equal(await page.evaluate(() => { const w = document.createElement('explain-widget'); document.body.append(w); return w.shadowRoot.querySelector('#key').closest('label').hidden; }), true, 'without unsafe-direct-browser there is no API key field');
     assert.equal(seen.headers['anthropic-dangerous-direct-browser-access'], 'true');
     assert.match(seen.body.system, /Pro plan costs 10 dollars/);
     assert.match(seen.body.system, /The user selected this element: <button>/);
@@ -132,6 +134,11 @@ try {
     assert.match(bodies[1].messages.at(-1).content, /question 1:\n<answer>\ngo to about us/);
     await page.goto(base + 'about.html'); // quiz state survives a page change
     await page.waitForSelector('#log .msg');
+    // The key lives in memory only, so a new page needs it again (nothing was stored for it to come back from).
+    await page.locator('#fab').click().catch(() => {});
+    await page.locator('#gear').click();
+    await page.locator('#key').fill('sk-test-123');
+    await page.locator('#save').click();
     await answer('hint');
     await lastBot(3);
     assert.match(bodies[2].messages.at(-1).content, /hint for question 2/);

@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { join as j } from 'node:path';
 import { buildIndex } from '../../src/indexer/build.js';
 import { createExplainHandler } from '../../server/explain-server.js';
-import { ConsentRequired, createConsentStore, providerIdentity, summarizePayload } from '../../src/consent.js';
+import { ConsentRequired, consentFileFor, createConsentStore, providerIdentity, summarizePayload } from '../../src/consent.js';
 import { redact, registerSensitiveNames } from '../../src/redact.js';
 
 const SHOP = j(import.meta.dirname, '../../demo/shop');
@@ -53,10 +53,10 @@ test('store: scopes, spending, persistence, local providers, revocation', () => 
   assert.throws(() => s.authorize(ext, { ticket: 'forged' }), ConsentRequired);
   s.grant(ext, 'session');
   assert.equal(s.authorize(ext).via, 'session');
-  assert.equal(existsSync(join(dir, 'consent.json')), false, 'session consent is never written to disk');
+  assert.equal(existsSync(consentFileFor(dir)), false, 'session consent is never written to disk');
   assert.equal(createConsentStore({ dir }).status(ext).granted, false, 'and a new process does not have it');
   s.grant(ext, 'project');
-  assert.equal(JSON.parse(readFileSync(join(dir, 'consent.json'), 'utf8')).grants[0].id, ext.id);
+  assert.equal(JSON.parse(readFileSync(consentFileFor(dir), 'utf8')).grants[0].id, ext.id);
   assert.equal(createConsentStore({ dir }).authorize(ext).via, 'project', 'project consent survives a restart');
   const other = providerIdentity({ provider: 'anthropic', model: 'x' });
   assert.throws(() => s.authorize(other), ConsentRequired, 'consent for one provider is not consent for another');
@@ -145,7 +145,8 @@ test('project consent persists in .explain/consent.json and survives a restart; 
   const indexPath = join(dir, '.explain', 'index.json');
   (await import('node:fs')).writeFileSync(indexPath, JSON.stringify(index));
   await app({ index: undefined, indexPath }, async ({ call }) => { assert.equal((await grant(call, 'project')).json.status.scope, 'project'); });
-  assert.ok(existsSync(join(dir, '.explain', 'consent.json')));
+  assert.ok(existsSync(consentFileFor(join(dir, '.explain'))), 'kept in the developer\'s home folder');
+  assert.equal(existsSync(join(dir, '.explain', 'consent.json')), false, 'and never inside the project');
   await app({ index: undefined, indexPath }, async ({ call, calls }) => {
     assert.equal((await call('consent')).json.status.granted, true, 'the new process knows');
     assert.equal((await ask(call)).status, 200);
@@ -262,7 +263,7 @@ test('CLI: nothing is sent without consent; project consent, --yes-send and revo
   try {
     const out = [];
     const indexPath = join(dir, 'index.json');
-    assert.throws(() => assertCliConsent(ext, { dir }), (e) => /Nothing was sent/.test(e.message) && /--yes-send/.test(e.message) && /explain consent grant/.test(e.message) && /api\.openai\.com/.test(e.message));
+    assert.throws(() => assertCliConsent(ext, { dir }), (e) => /Nothing was sent/.test(e.message) && /--yes-send/.test(e.message) && /mikiwame consent grant/.test(e.message) && /api\.openai\.com/.test(e.message));
     assert.equal(assertCliConsent({ provider: 'openai-compatible', baseUrl: 'http://localhost:11434/v1' }, { dir }).local, true, 'a local model needs none');
     setCliSendOnce(true);
     assert.doesNotThrow(() => assertCliConsent(ext, { dir }), '--yes-send covers this command');

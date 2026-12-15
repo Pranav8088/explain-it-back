@@ -3,6 +3,7 @@
 // cancellation, progress events, crash detection with bounded automatic restarts, graceful shutdown.
 // It never lets an engine problem escape as anything but an EngineError the caller can fall back from.
 import { spawn } from 'node:child_process';
+import { withoutProviderSecrets } from '../safe-env.js';
 import { EventEmitter } from 'node:events';
 
 export const PROTOCOL_VERSION = 1;
@@ -81,7 +82,7 @@ export class EngineClient extends EventEmitter {
     this.#restarts.push(now);
     let child;
     try {
-      child = spawn(this.#opts.binary, this.#opts.args || [], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: { ...process.env, ...this.#opts.env } });
+      child = spawn(this.#opts.binary, this.#opts.args || [], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: { ...withoutProviderSecrets(process.env), ...this.#opts.env } });
     } catch (e) {
       return this.#fail(new EngineError(`could not start the engine: ${e.message}`, { kind: 'unavailable', cause: e }));
     }

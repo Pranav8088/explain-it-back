@@ -1,4 +1,4 @@
-// Security and reliability regressions for the HTTP surface: the mounted handler and `explain serve --static`.
+// Security and reliability regressions for the HTTP surface: the mounted handler and `mikiwame serve --static`.
 // Everything goes over real sockets, the way an attacker or a broken client would send it.
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -115,7 +115,7 @@ test('bodies: only JSON objects, within the size limit, and unknown lenses fall 
     const proto = await post(question({ mode: 'dev', lens: 'constructor' }));
     assert.equal(proto.status, 200);
     assert.equal(JSON.parse(proto.text).lens, 'explain');
-    assert.match(calls.at(-1).system, /What it does/);
+    assert.match(calls.at(-1).system, /Simple explanation/);
   }));
 
 // ---------- developer "open" mode: DNS rebinding and remote access ----------
@@ -275,7 +275,7 @@ test('server.close() lets an in-flight answer finish', async () => {
   await closed;
 });
 
-// ---------- explain serve --static ----------
+// ---------- mikiwame serve --static ----------
 
 async function staticServer() {
   const dir = mkdtempSync(join(tmpdir(), 'eib-static-'));
@@ -337,7 +337,7 @@ test('serve --static: a symlink pointing out of the folder is not followed', asy
   } finally { server.close(); }
 });
 
-test('CLI: explain serve starts and answers; a busy port exits 1 with a clear message', async () => {
+test('CLI: mikiwame serve starts and answers; a busy port exits 1 with a clear message', async () => {
   const { spawn, spawnSync } = await import('node:child_process');
   const cli = join(import.meta.dirname, '../../cli/explain.js');
   const dir = mkdtempSync(join(tmpdir(), 'eib-cli-serve-'));
@@ -345,7 +345,7 @@ test('CLI: explain serve starts and answers; a busy port exits 1 with a clear me
   try {
     const port = await new Promise((resolve, reject) => {
       let out = '';
-      child.stdout.on('data', (c) => { out += c; const m = /on http:\/\/127\.0\.0\.1:(\d+)/.exec(out); if (m) resolve(Number(m[1])); });
+      child.stdout.on('data', (c) => { out += c; const m = /at http:\/\/127\.0\.0\.1:(\d+)/.exec(out); if (m) resolve(Number(m[1])); });
       child.on('exit', (code) => reject(new Error(`exited early (${code}): ${out}`)));
       setTimeout(() => reject(new Error('did not start')), 10_000);
     });

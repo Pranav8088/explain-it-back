@@ -18,11 +18,11 @@ const rootOf = (indexPath = DEFAULT_INDEX) => dirname(dirname(resolve(indexPath)
 
 function openTraces(indexPath) {
   const path = defaultTracePath(indexPath || DEFAULT_INDEX);
-  if (!path || !existsSync(path)) throw new Error('No recorded traces here. Record one with: explain trace -- node server.js (then use the app).');
+  if (!path || !existsSync(path)) throw new Error('No recorded traces here. Record one with: mikiwame trace -- node server.js (then use the app).');
   return openTraceStore({ path });
 }
 
-/** `explain investigate [traceId]`: ranked suspects from a recording. Works with no AI and no network. */
+/** `mikiwame investigate [traceId]`: ranked suspects from a recording. Works with no AI and no network. */
 export function cmdInvestigate({ id, indexPath, report }) {
   const traces = openTraces(indexPath);
   try {
@@ -31,7 +31,7 @@ export function cmdInvestigate({ id, indexPath, report }) {
       const list = traces.list({ limit: 50 });
       const bad = list.find((t) => t.errors);
       tid = (bad || list[0])?.traceId;
-      if (!tid) throw new Error('The trace store is empty. Record one with: explain trace -- node server.js');
+      if (!tid) throw new Error('The trace store is empty. Record one with: mikiwame trace -- node server.js');
     }
     const t = traces.get(tid);
     if (!t) throw new Error(`No trace ${tid}.`);
@@ -45,7 +45,7 @@ export function cmdInvestigate({ id, indexPath, report }) {
 
 const confirmed = (yes, what) => { if (!yes) throw new Error(`${what} Re-run with --yes to confirm. Nothing was changed.`); };
 
-/** `explain fix list|show|propose|apply|rollback` */
+/** `mikiwame fix list|show|propose|apply|rollback` */
 export async function cmdFix({ sub = 'list', id, indexPath, edits, trace, problem, yes, force, askFn, log = console.log }) {
   const root = rootOf(indexPath);
   const store = createFixStore(root);
@@ -54,14 +54,14 @@ export async function cmdFix({ sub = 'list', id, indexPath, edits, trace, proble
     return l.length ? l.map((f) => `${f.id}  ${f.status}  ${f.source}  ${f.files.map((x) => x.file).join(', ')}${f.verification ? `  verified: ${f.verification.verdict}` : ''}`).join('\n') : 'No fixes yet.';
   }
   if (sub === 'show') return `${store.get(id).rationale ? `${store.get(id).rationale}\n\n` : ''}${store.get(id).diff}`;
-  if (sub === 'apply') { confirmed(yes, 'Applying a fix changes your files.'); const f = store.apply(id, { confirm: true }); return `Applied ${f.id}. Undo with: explain fix rollback ${f.id}`; }
+  if (sub === 'apply') { confirmed(yes, 'Applying a fix changes your files.'); const f = store.apply(id, { confirm: true }); return `Applied ${f.id}. Undo with: mikiwame fix rollback ${f.id}`; }
   if (sub === 'rollback') { const f = store.rollback(id, { force: !!force }); return `Rolled back ${f.id}. Your files are as they were before the fix.`; }
-  if (sub !== 'propose') throw new Error('Usage: explain fix list|show <id>|propose|apply <id> --yes|rollback <id>');
+  if (sub !== 'propose') throw new Error('Usage: mikiwame fix list|show <id>|propose|apply <id> --yes|rollback <id>');
 
   if (edits) { // a fix you wrote: no AI involved
     const j = JSON.parse(readFileSync(edits, 'utf8'));
     const f = store.propose({ edits: Array.isArray(j) ? j : j.edits, rationale: j.rationale || problem || '', source: 'manual' });
-    return `Proposed ${f.id} (nothing changed yet).\n\n${f.diff}\n\nApply it: explain fix apply ${f.id} --yes   |   Apply and run your tests: explain verify ${f.id} --yes`;
+    return `Proposed ${f.id} (nothing changed yet).\n\n${f.diff}\n\nApply it: mikiwame fix apply ${f.id} --yes   |   Apply and run your tests: mikiwame verify ${f.id} --yes`;
   }
   let analysis = null; const want = [];
   if (trace) {
@@ -69,7 +69,7 @@ export async function cmdFix({ sub = 'list', id, indexPath, edits, trace, proble
     try { const t = traces.get(trace); if (!t) throw new Error(`No trace ${trace}.`); analysis = rankSuspects(t); } finally { traces.close?.(); }
     for (const s of analysis.suspects.filter((x) => x.file).slice(0, 3)) want.push({ file: s.file, line: s.line || 1 });
   }
-  if (!want.length) throw new Error('Give --trace <id> (see explain investigate) or write the fix yourself with --edits <file.json>.');
+  if (!want.length) throw new Error('Give --trace <id> (see mikiwame investigate) or write the fix yourself with --edits <file.json>.');
   const windows = want.map((w) => readWindow(root, w.file, w.line, 30));
   const messages = buildProposalMessages({ problem, analysis, windows });
   let call = askFn;
@@ -84,24 +84,24 @@ export async function cmdFix({ sub = 'list', id, indexPath, edits, trace, proble
   if (!parsed.edits.length) return `The model did not propose a change: ${redact(parsed.rationale)}`;
   const f = store.propose({ ...parsed, source: 'ai', traceId: trace });
   log?.('');
-  return `Proposed ${f.id} by an AI model: UNVERIFIED, nothing changed yet.\n\n${f.rationale ? `${f.rationale}\n\n` : ''}${f.diff}\n\nApply and run your tests: explain verify ${f.id} --yes`;
+  return `Proposed ${f.id} by an AI model: UNVERIFIED, nothing changed yet.\n\n${f.rationale ? `${f.rationale}\n\n` : ''}${f.diff}\n\nApply and run your tests: mikiwame verify ${f.id} --yes`;
 }
 
-/** `explain verify <fix-id> --yes`: run tests, apply, run again; roll back on a regression. */
+/** `mikiwame verify <fix-id> --yes`: run tests, apply, run again; roll back on a regression. */
 export async function cmdVerify({ id, indexPath, yes, keep, timeoutMs, run = runTests }) {
   const root = rootOf(indexPath);
-  if (!id) { const c = detectTestCommand(root); return c ? `Tests: ${c.command} (${c.source}). Verify a fix with: explain verify <fix-id> --yes` : 'No test script in package.json: nothing to verify with.'; }
+  if (!id) { const c = detectTestCommand(root); return c ? `Tests: ${c.command} (${c.source}). Verify a fix with: mikiwame verify <fix-id> --yes` : 'No test script in package.json: nothing to verify with.'; }
   confirmed(yes, 'Verifying applies the fix and runs your project tests.');
   const r = await verifyFix({ root, store: createFixStore(root), id, confirm: true, keepOnRegression: !!keep, timeoutMs, run });
   return `${r.message}\n  before: ${r.before.ok ? 'pass' : 'FAIL'}${r.before.counts ? ` (${r.before.counts.passed} passed, ${r.before.counts.failed} failed)` : ''}\n  after:  ${r.after ? (r.after.ok ? 'pass' : 'FAIL') : 'not run'}${r.after?.counts ? ` (${r.after.counts.passed} passed, ${r.after.counts.failed} failed)` : ''}`;
 }
 
-/** `explain data [export <file>|delete <what> --yes]` */
+/** `mikiwame data [export <file>|delete <what> --yes]` */
 export function cmdData({ sub = 'status', what, indexPath, yes, out }) {
   const root = rootOf(indexPath);
   if (sub === 'status') {
     const i = dataInventory(root);
-    return [`Stored in ${i.dir} (this computer only):`, ...i.items.map((x) => `  ${x.key.padEnd(10)} ${x.present ? `${(x.bytes / 1024).toFixed(1)} KB` : '—'.padEnd(8)}  ${x.what}`), '', i.note, 'Delete with: explain data delete <traces|knowledge|index|consent|fixes|all> --yes'].join('\n');
+    return [`Stored in ${i.dir} (this computer only):`, ...i.items.map((x) => `  ${x.key.padEnd(10)} ${x.present ? `${(x.bytes / 1024).toFixed(1)} KB` : '—'.padEnd(8)}  ${x.what}`), '', i.note, 'Delete with: mikiwame data delete <traces|knowledge|index|consent|fixes|all> --yes'].join('\n');
   }
   if (sub === 'delete') { confirmed(yes, `Deleting ${what || 'data'} cannot be undone.`); const r = deleteData(root, what, { confirm: true }); return r.removed.length ? `Deleted: ${r.removed.join(', ')}` : 'Nothing to delete.'; }
   if (sub === 'export') {
@@ -109,5 +109,5 @@ export function cmdData({ sub = 'status', what, indexPath, yes, out }) {
     if (out) { writeFileSync(out, md); return `Wrote ${out} (redacted).`; }
     return md;
   }
-  throw new Error('Usage: explain data [status|export [--out file]|delete <what> --yes]');
+  throw new Error('Usage: mikiwame data [status|export [--out file]|delete <what> --yes]');
 }

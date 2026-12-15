@@ -64,7 +64,7 @@ try {
   assert.equal(calls.length, before + 1);
   const dev = calls.at(-1).system;
   for (const s of ['handleSubscribe', 'subscribeRoute', 'createSubscription', 'insertSubscription', 'charging some people twice']) assert.ok(dev.includes(s), `dev prompt is missing ${s}`);
-  assert.match(dev, /Make it better/);
+  assert.match(dev, /Simple explanation[\s\S]*How it works[\s\S]*Technical details[\s\S]*Why it is built this way/, 'the default answer is one layered explanation');
   assert.equal(await page.locator('#status').innerText(), '', 'picking did not click the real button');
   assert.match(await page.locator('#target').innerText(), /Subscribe/);
   const sources = await page.locator('#log .msg.bot .sources').last().innerText();
@@ -99,7 +99,7 @@ try {
   assert.ok((await W(page).log()).some((m) => m.includes('Sources:')), 'sources restored');
 
   // 6. A wrong token is refused by the server, and the error is shown.
-  // The token is kept for this tab only (sessionStorage), never in localStorage unless "remember" is ticked.
+  // The token is kept for this tab only (sessionStorage), never in localStorage.
   assert.equal(await page.evaluate(() => JSON.stringify(localStorage).includes('team-secret')), false, 'dev token not in localStorage');
   await page.evaluate(() => { const s = JSON.parse(sessionStorage.getItem('explain-it-back:secrets')); s.devToken = 'nope'; sessionStorage.setItem('explain-it-back:secrets', JSON.stringify(s)); });
   await page.reload();

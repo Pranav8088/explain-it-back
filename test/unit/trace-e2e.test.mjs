@@ -198,7 +198,7 @@ test('store limits hold: a flood cannot grow memory without bound', async () => 
   assert.equal(st.get(dup.traceId).spans, 1, 're-sent spans are not duplicated');
 });
 
-test('explain trace -- <command> starts the app with recording and the spans reach the server', async () => {
+test('mikiwame trace -- <command> starts the app with recording and the spans reach the server', async () => {
   const CLI = join(import.meta.dirname, '..', '..', 'cli', 'explain.js');
   const child = spawn(process.execPath, [CLI, 'trace', '--level', 'basic', '--server', `http://127.0.0.1:${explainPort}`, '--', process.execPath, join(APP_DIR, 'server.js')], { cwd: APP_DIR, windowsHide: true, env: { ...process.env, PORT: '0', EXPLAIN_NO_DOTENV: '1' } });
   children.push(child);
@@ -217,9 +217,9 @@ test('explain trace -- <command> starts the app with recording and the spans rea
   child.kill();
 });
 
-test('explain trace rejects bad input before starting anything', async () => {
+test('mikiwame trace rejects bad input before starting anything', async () => {
   const { cmdTrace } = await import('../../cli/commands.js');
-  await assert.rejects(cmdTrace({ command: [] }), /Usage: explain trace/);
+  await assert.rejects(cmdTrace({ command: [] }), /Usage: mikiwame trace/);
   await assert.rejects(cmdTrace({ command: ['node'], level: 'everything' }), /--level must be/);
   await assert.rejects(cmdTrace({ command: ['node'], level: 'off' }), /--level must be/);
   await assert.rejects(cmdTrace({ command: ['node'], sample: '2' }), /--sample/);

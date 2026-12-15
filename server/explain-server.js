@@ -1,7 +1,7 @@
-// The toki server: holds the AI key, searches the code index, answers the widget.
-// Use it standalone (`explain serve`) or mount the handler in your own Node server:
+// The mikiwame server: holds the AI key, searches the code index, answers the widget.
+// Use it standalone (`mikiwame serve`) or mount the handler in your own Node server:
 //
-//   import { createExplainHandler } from 'toki/server';
+//   import { createExplainHandler } from 'mikiwame/server';
 //   const explain = createExplainHandler({ indexPath: '.explain/index.json', devToken: process.env.EXPLAIN_DEV_TOKEN });
 //   http.createServer(async (req, res) => { if (await explain(req, res)) return; /* your app */ });
 import { readFile } from 'node:fs/promises';
@@ -21,6 +21,7 @@ import { defaultTracePath, openTraceStore } from '../src/trace/open.js';
 import { createHarness } from '../src/harness/index.js';
 import { isTraceId } from '../src/trace/ids.js';
 import { rankSuspects } from '../src/investigate/suspects.js';
+import { buildFlow } from '../src/investigate/flow.js';
 import { createFixStore, parseFixProposal } from '../src/investigate/fix.js';
 import { detectTestCommand, verifyFix } from '../src/investigate/verify.js';
 import { buildReport, dataInventory, deleteData } from '../src/investigate/data.js';
@@ -45,10 +46,12 @@ const STATIC = {
   'widget/runtime.js': 'widget/runtime.js',
   'widget/trace.js': 'widget/trace.js',
   'widget/workspace.js': 'widget/workspace.js',
+  'widget/investigation.js': 'widget/investigation.js',
   'src/trace/recorder.js': 'src/trace/recorder.js',
   'src/trace/ids.js': 'src/trace/ids.js',
   'src/trace/ring.js': 'src/trace/ring.js',
   'src/trace/redact.js': 'src/trace/redact.js',
+  'src/trace/net.js': 'src/trace/net.js',
   'widget/explain-widget.css': 'widget/explain-widget.css',
 };
 const STATIC_TYPES = { '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8' };
@@ -59,7 +62,7 @@ const INGEST_PER_MINUTE = 1200;
 // Oversized bodies are read and discarded up to this size so the client gets a clean 413; beyond it, cut off.
 const MAX_DRAIN = 8_000_000;
 const MAX_TRACKED_CLIENTS = 10_000;
-const ROUTE_METHODS = { config: ['GET', 'HEAD'], ask: ['POST'], overview: ['POST'], feedback: ['POST'], knowledge: ['POST'], observe: ['POST'], screen: ['POST'], 'trace/ingest': ['POST'], 'trace/list': ['GET'], 'trace/get': ['GET'], 'trace/coverage': ['GET'], 'trace/clear': ['POST'], source: ['GET'], consent: ['GET'], 'consent/preview': ['POST'], 'consent/grant': ['POST'], 'consent/revoke': ['POST'], 'investigate/suspects': ['GET'], 'investigate/report': ['GET'], 'fix/list': ['GET'], 'fix/propose': ['POST'], 'fix/apply': ['POST'], 'fix/rollback': ['POST'], 'fix/verify': ['POST'], 'tests/detect': ['GET'], data: ['GET'], 'data/delete': ['POST'] };
+const ROUTE_METHODS = { config: ['GET', 'HEAD'], ask: ['POST'], overview: ['POST'], feedback: ['POST'], knowledge: ['POST'], observe: ['POST'], screen: ['POST'], 'trace/ingest': ['POST'], 'trace/list': ['GET'], 'trace/get': ['GET'], 'trace/coverage': ['GET'], 'trace/clear': ['POST'], source: ['GET'], consent: ['GET'], 'consent/preview': ['POST'], 'consent/grant': ['POST'], 'consent/revoke': ['POST'], 'investigate/flow': ['GET'], 'investigate/suspects': ['GET'], 'investigate/report': ['GET'], 'fix/list': ['GET'], 'fix/propose': ['POST'], 'fix/apply': ['POST'], 'fix/rollback': ['POST'], 'fix/verify': ['POST'], 'tests/detect': ['GET'], data: ['GET'], 'data/delete': ['POST'] };
 // Developer-only routes that read or write the knowledge graph and need no AI provider.
 const KNOWLEDGE_ROUTES = new Set(['feedback', 'knowledge', 'observe', 'screen']);
 // Lenses answered by the knowledge engine when there is one. Quiz and bug hunting keep their own context.
@@ -137,7 +140,13 @@ const sameSecret = (a, b) => {
   return timingSafeEqual(h(a), h(b));
 };
 
+const STREAM = Symbol('explain.stream');
 function send(res, status, data, headers = {}) {
+  // An answer that is already streaming (newline-delimited JSON): the outcome is its last line.
+  if (res[STREAM]?.started) {
+    if (!res.destroyed && !res.writableEnded) res.end(`${JSON.stringify(status >= 400 ? { t: 'error', status, ...data } : { t: 'done', data })}\n`);
+    return;
+  }
   if (res.headersSent || res.destroyed || res.writableEnded) return; // the client went away: nothing to answer
   res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', ...headers });
   res.end(JSON.stringify(data));
@@ -177,7 +186,7 @@ function readSource(root, index, q) {
   if (!file || file === '.' || file.length > 300 || file.includes('\0') || file.startsWith('/') || file.startsWith('..') || /^[A-Za-z]:/.test(file) || isAbsolute(file)) throw httpError(400, 'file must be a relative path inside the repository.');
   if (skipPath(file) || SECRET_FILES.test(file)) throw httpError(403, 'That file is never shown.');
   const known = index?.hashes ? Object.hasOwn(index.hashes, file) : (index?.files || []).some((f) => f.path === file);
-  if (!known) throw httpError(404, 'That file is not in the code index. Run: explain index');
+  if (!known) throw httpError(404, 'That file is not in the code index. Run: mikiwame index');
   let abs;
   try {
     abs = realpathSync(join(root, file));
@@ -185,7 +194,7 @@ function readSource(root, index, q) {
     if (abs !== real && !abs.startsWith(real + sep)) throw httpError(403, 'That path leaves the repository.');
   } catch (e) {
     if (e.status) throw e;
-    throw httpError(404, 'The file no longer exists. The index is stale: run explain index.');
+    throw httpError(404, 'The file no longer exists. The index is stale: run mikiwame index.');
   }
   if (statSync(abs).size > MAX_FILE_BYTES) throw httpError(413, 'That file is too large to show.');
   const text = readFileSync(abs, 'utf8');
@@ -273,7 +282,7 @@ export function createExplainHandler(o = {}) {
   const llm = 'llm' in o ? o.llm : llmFromEnv(); // pass llm: null to run with no AI
   // A half-configured provider (e.g. EXPLAIN_PROVIDER=anthropic with only an OpenAI key) is "no AI", with the reason.
   const aiProblem = !o.askFn && llm ? llmProblem(llm) : null;
-  const askFn = o.askFn || (llm && !aiProblem && (({ system, messages, maxTokens, signal }) => ask({ ...llm, system, messages, maxTokens, signal })));
+  const askFn = o.askFn || (llm && !aiProblem && (({ system, messages, maxTokens, signal, onDelta }) => ask({ ...llm, system, messages, maxTokens, signal, onDelta })));
   let lastLiveCheck = o.liveCheck || null;
   const perMinute = o.perMinute ?? 30;
   const authLimit = o.authFailuresPerMinute ?? 10;
@@ -291,7 +300,7 @@ export function createExplainHandler(o = {}) {
         if (m !== mtime) { index = JSON.parse(readFileSync(o.indexPath, 'utf8')); mtime = m; }
       } catch (e) {
         // A half-written or broken index keeps the last good one; with none loaded yet, say what is wrong.
-        if (!index) throw httpError(503, e.code === 'ENOENT' ? `No code index at ${o.indexPath}. Run: explain index` : `The code index at ${o.indexPath} could not be read (${e.message}). Run: explain index`);
+        if (!index) throw httpError(503, e.code === 'ENOENT' ? `No code index at ${o.indexPath}. Run: mikiwame index` : `The code index at ${o.indexPath} could not be read (${e.message}). Run: mikiwame index`);
       }
     }
     return index;
@@ -307,7 +316,7 @@ export function createExplainHandler(o = {}) {
       const dir = o.indexPath ? dirname(o.indexPath) : null;
       if (dir && KnowledgeEngine.available() && hasKnowledge(dir)) engine = openKnowledge({ dir, root: o.root || dirname(dir) });
     } catch (e) {
-      try { logError('toki: the knowledge graph could not be opened; using the JSON index', e); } catch { /* ignore */ }
+      try { logError('mikiwame: the knowledge graph could not be opened; using the JSON index', e); } catch { /* ignore */ }
     }
     return engine;
   };
@@ -320,7 +329,7 @@ export function createExplainHandler(o = {}) {
     warn: (m, e) => logError(m, e),
   });
   const ingestLimiter = createLimiter(maxClients, INGEST_PER_MINUTE);
-  const harness = createHarness({ traces });
+  const harness = createHarness({ traces, index: () => { try { return getIndex(); } catch { return null; } } });
   // Consent: nothing goes to an external AI provider until the developer has said yes to THAT provider.
   // A host that supplies its own askFn (a gateway, a test double) and no provider is in charge of its own destination, unless it asks for enforcement.
   const consent = o.consent === false ? null : (o.consent && typeof o.consent === 'object' ? o.consent : createConsentStore({ dir: o.indexPath ? dirname(resolvePath(o.indexPath)) : null }));
@@ -367,7 +376,8 @@ export function createExplainHandler(o = {}) {
       // Checked before EVERY model call (a repair call is a second call): revocation takes effect immediately.
       if (enforceConsent) consent.authorize(identity, { ticket: ctx.ticket });
       try {
-        const result = await askFn({ ...redactPrompt(args), signal: ctrl.signal });
+        ctx.onReset?.(); // a second call (a repair) starts the answer over
+        const result = await askFn({ ...redactPrompt(args), signal: ctrl.signal, ...(ctx.onDelta ? { onDelta: ctx.onDelta } : {}) });
         lastLiveCheck = { ok: true, status: 'ready' };
         return result;
       } catch (e) {
@@ -480,6 +490,19 @@ export function createExplainHandler(o = {}) {
         return true;
       }
 
+      // What happened when the developer clicked: stages, requests and their redacted details, from a recording and the code index.
+      if (route === 'investigate/flow') {
+        if (!checkDev(req, key)) { send(res, 403, { error: devRefusal() }, corsHeaders); return true; }
+        if (ingestLimiter.hit(key) > INGEST_PER_MINUTE) { send(res, 429, { error: 'Too many requests in a minute.' }, corsHeaders); return true; }
+        const id = String(new URL(req.url, 'http://x').searchParams.get('id') || '');
+        if (!isTraceId(id)) throw httpError(400, 'A valid trace id is required.');
+        const t = traces.get(id);
+        if (!t) throw httpError(404, 'No such trace (it may have been evicted; the store is bounded).');
+        let ix = null; try { ix = getIndex(); } catch { /* no index: observed evidence only */ }
+        send(res, 200, { flow: buildFlow({ trace: t, index: ix }) }, corsHeaders);
+        return true;
+      }
+
       if (route.startsWith('investigate/') || route.startsWith('fix/') || route.startsWith('tests/') || route === 'data' || route === 'data/delete') {
         // Reads recordings and source, and (fix/apply, fix/verify) writes project files and runs project tests: developer access only.
         if (!checkDev(req, key)) { send(res, 403, { error: devRefusal() }, corsHeaders); return true; }
@@ -567,7 +590,7 @@ export function createExplainHandler(o = {}) {
       // Confirm/reject an answer (promotion to verified knowledge), and deterministic gap reports.
       if (KNOWLEDGE_ROUTES.has(route)) {
         const kg = getEngine();
-        if (!kg) throw httpError(404, 'This server has no knowledge graph. Run: explain index');
+        if (!kg) throw httpError(404, 'This server has no knowledge graph. Run: mikiwame index');
         // Runtime Screen Intelligence. Everything from the browser is re-validated; recordings corroborate, never confirm.
         if (route === 'observe') {
           const element = cleanElement(body.element);
@@ -597,8 +620,24 @@ export function createExplainHandler(o = {}) {
         return true;
       }
 
+      // Streaming (opt-in): the answer arrives as it is written, one JSON event per line. The first bytes go out now, so
+      // the browser sees progress during retrieval and a slow model; errors and the final answer end the same stream.
+      if (body.stream === true && !ctx.preview) {
+        const st = res[STREAM] = { started: false };
+        const line = (o2) => { if (!res.destroyed && !res.writableEnded) res.write(`${JSON.stringify(o2)}\n`); };
+        res.writeHead(200, { 'content-type': 'application/x-ndjson; charset=utf-8', 'cache-control': 'no-store', 'x-accel-buffering': 'no', 'x-content-type-options': 'nosniff', ...corsHeaders });
+        st.started = true;
+        res.flushHeaders?.();
+        line({ t: 'status', m: 'Reading the code' });
+        const beat = setInterval(() => line({ t: 'ping' }), 8000);
+        res.once('close', () => clearInterval(beat));
+        res.once('finish', () => clearInterval(beat));
+        ctx.onDelta = (d) => line({ t: 'delta', d });
+        ctx.onReset = () => { line({ t: 'reset' }); line({ t: 'status', m: 'Writing the answer' }); };
+      }
+
       if (route === 'overview' || (ctx.preview && body.target === 'overview')) {
-        if (!ix) throw httpError(503, 'No code index. Run: explain index');
+        if (!ix) throw httpError(503, 'No code index. Run: mikiwame index');
         const { context, sources } = overviewContext(ix);
         const text = await callModel({ system: overviewSystemPrompt({ context }), messages: [{ role: 'user', content: 'Give me the architecture overview.' }], maxTokens: 2000 });
         send(res, 200, { text, sources }, corsHeaders);
@@ -626,7 +665,7 @@ export function createExplainHandler(o = {}) {
         return true;
       }
 
-      if (!ix) throw httpError(503, 'No code index. Run: explain index');
+      if (!ix) throw httpError(503, 'No code index. Run: mikiwame index');
       const r = retrieveForDev(ix, { question, element, pageUrl: page?.url, signals: lens === 'bugs' });
       const { sources, shown } = r;
       // The same harness as the knowledge-engine path: runtime evidence, controlled language, and the final gate.
@@ -656,10 +695,10 @@ export function createExplainHandler(o = {}) {
       // Expected failures carry a status and a message meant for the user. Anything else is a bug in this server:
       // log it, and do not blame the AI provider or leak internals.
       if (!e.status) {
-        try { logError('toki: unexpected error while handling a request', e); } catch { /* a broken logger must not take the request down */ }
+        try { logError('mikiwame: unexpected error while handling a request', e); } catch { /* a broken logger must not take the request down */ }
       }
       send(res, e.status || 500, {
-        error: e.status ? redact(String(e.message || '')) : 'Internal error in the toki server. The details are in its log.',
+        error: e.status ? redact(String(e.message || '')) : 'Internal error in the mikiwame server. The details are in its log.',
         ...(e.status && e.kind ? { kind: e.kind } : {}),
       }, corsHeaders);
       return true;

@@ -1,6 +1,6 @@
 // Clean installation from the REAL tarball, as a user would do it: npm pack, install into an empty project, run the CLI.
 // Verifies: the package installs with no build step and no Rust, the CLI starts, the packaged engine verifies and runs,
-// `explain trace` works from the installed copy, and development-only files are not shipped.
+// `mikiwame trace` works from the installed copy, and development-only files are not shipped.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
@@ -24,10 +24,10 @@ console.log(`packed ${files.length} files, ${(packOut[0].size / 1024).toFixed(0)
 const project = mkdtempSync(join(tmpdir(), 'eib-install-'));
 writeFileSync(join(project, 'package.json'), JSON.stringify({ name: 'victim', version: '1.0.0', private: true }));
 sh(npm, ['install', tgz, '--no-audit', '--no-fund', '--ignore-scripts'], { cwd: project, stdio: 'pipe' });
-const pkg = join(project, 'node_modules', 'toki');
+const pkg = join(project, 'node_modules', 'mikiwame');
 assert.ok(existsSync(join(pkg, 'cli', 'explain.js')));
-const bin = join(project, 'node_modules', 'toki', 'cli', 'explain.js');
-assert.match(sh(process.execPath, [bin, '--help']), /explain trace/);
+const bin = join(project, 'node_modules', 'mikiwame', 'cli', 'explain.js');
+assert.match(sh(process.execPath, [bin, 'help', '--all']), /mikiwame trace/);
 
 // An app of the user's, an index, and doctor: the engine must be found in the PACKAGE and verified.
 mkdirSync(join(project, 'app'));
@@ -41,7 +41,7 @@ const text = out.join('');
 if (/Rust engine .* is healthy/.test(text)) console.log('engine: healthy, source package');
 assert.match(text, /Rust engine 0\.1\.0 \(protocol 1, package\) is healthy/, `doctor should verify and start the packaged engine:\n${text}`);
 
-// explain trace from the installed copy, against a stub server that accepts spans.
+// mikiwame trace from the installed copy, against a stub server that accepts spans.
 let spans = 0;
 const http = await import('node:http');
 const stub = http.createServer((req, res) => { if (req.url.endsWith('/config')) { res.setHeader('content-type', 'application/json'); return res.end(JSON.stringify({ unlocked: true, access: 'open' })); } let b = ''; req.on('data', (d) => { b += d; }); req.on('end', () => { try { spans += JSON.parse(b).events.filter((e) => e.type === 'span').length; } catch { /* ignore */ } res.setHeader('content-type', 'application/json'); res.end('{"accepted":1}'); }); });

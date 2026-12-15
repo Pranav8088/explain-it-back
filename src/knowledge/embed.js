@@ -6,6 +6,7 @@
 // trigrams (subscribe ~ subscription) and a small code-concept lexicon (login ~ sign in ~ authenticate) are hashed
 // into a fixed-size vector. It needs no key and no network, and it is the same on every machine.
 import { conceptOf, splitTerms } from './util.js';
+import { isLocalBaseUrl } from '../provider.js';
 
 const STOP = new Set('the a an and or of to in on for is are be it this that with as by from at if else return const let var function def class new true false null none undefined self this await async public private static void int string'.split(' '));
 
@@ -54,7 +55,7 @@ export function createRemoteEmbedder({ baseUrl, apiKey, model, fetchImpl = globa
   return {
     id: `remote:${model}`,
     dim: null,
-    local: /localhost|127\.0\.0\.1|\[::1\]/.test(baseUrl),
+    local: isLocalBaseUrl(baseUrl),
     async embed(texts) {
       const out = [];
       for (let i = 0; i < texts.length; i += batch) {
@@ -79,6 +80,10 @@ export function embedderFromEnv(env = process.env) {
   if (kind === 'hash' || kind === 'local' || kind === 'off') return createHashEmbedder();
   const baseUrl = env.EXPLAIN_EMBED_BASE_URL || (kind === 'ollama' ? 'http://localhost:11434/v1' : kind === 'openai' ? 'https://api.openai.com/v1' : null);
   const model = env.EXPLAIN_EMBED_MODEL || (kind === 'ollama' ? 'nomic-embed-text' : kind === 'openai' ? 'text-embedding-3-small' : null);
+  // Embedding sends code chunks to the endpoint. Away from this machine that needs the developer's explicit opt-in.
+  if (!isLocalBaseUrl(baseUrl) && env.EXPLAIN_EMBED_ALLOW_REMOTE !== '1') {
+    throw new Error(`Embeddings to ${baseUrl} would send your code off this machine. Set EXPLAIN_EMBED_ALLOW_REMOTE=1 in your own environment to allow it. Using local embeddings instead.`);
+  }
   return createRemoteEmbedder({ baseUrl, model, apiKey: env.EXPLAIN_EMBED_API_KEY || (kind === 'openai' ? env.OPENAI_API_KEY : undefined) });
 }
 

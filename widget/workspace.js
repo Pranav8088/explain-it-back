@@ -385,7 +385,7 @@ export function createWorkspace({ root, server, headers, config, reloadConfig = 
       badge.title = data.symbol ? `The code index has ${data.symbol.kind} ${data.symbol.name} at lines ${data.symbol.line}-${data.symbol.end}.` : 'The code index has no function covering this line.';
       head.append(badge);
       box.append(head);
-      if (data.stale) box.append(h('p', 'warn', 'This file changed since it was indexed. Line numbers in the trace may no longer match. Run: explain index'));
+      if (data.stale) box.append(h('p', 'warn', 'This file changed since it was indexed. Line numbers in the trace may no longer match. Run: mikiwame index'));
       const pre = h('pre', 'src');
       for (const l of data.lines) {
         const row = h('div', l.n === data.line ? 'src-line src-line--hit' : 'src-line');
@@ -448,7 +448,7 @@ export function createWorkspace({ root, server, headers, config, reloadConfig = 
       await refresh({ keep: false });
       if (trace) await openTrace(r.traceId, { select: trace.roots[0]?.spanId });
       if (!trace) note('Nothing was recorded for that click.', 'warn');
-      else if (!trace.sources.includes('node')) note('Only the browser side was recorded. Is the app running with tracing (explain trace -- node server.js)? Requests it made are listed, but the server work is not visible.', 'warn');
+      else if (!trace.sources.includes('node')) note('Only the browser side was recorded. Is the app running with tracing (mikiwame trace -- node server.js)? Requests it made are listed, but the server work is not visible.', 'warn');
       else note('', 'info');
     } catch (e) {
       note(`Recording failed: ${e.message}`, 'error');
@@ -490,23 +490,28 @@ export function createWorkspace({ root, server, headers, config, reloadConfig = 
     }
     const ai = rd.ai || {};
     row('AI provider', ai.status === 'ready' ? 'ok' : ai.status === 'configured' ? 'warn' : 'bad', ai.status === 'ready' ? `${ai.providerName || ai.provider} (${ai.model}) ready` : ai.status === 'configured' ? `${ai.providerName || ai.provider} configured, not tested yet` : `${ai.status || 'unknown'}${ai.message ? `: ${ai.message}` : ''}`);
-    row('Code index', rd.index?.ready ? 'ok' : 'bad', rd.index?.ready ? `${rd.index.files ?? '?'} files, ${rd.index.symbols ?? '?'} symbols` : 'none. Run: explain index');
-    row('Knowledge graph', rd.knowledge?.ready ? 'ok' : 'warn', rd.knowledge?.ready ? 'open' : rd.knowledge?.available ? 'not built yet. Run: explain index' : 'needs Node 22.5 or newer (the JSON index is used)');
+    row('Code index', rd.index?.ready ? 'ok' : 'bad', rd.index?.ready ? `${rd.index.files ?? '?'} files, ${rd.index.symbols ?? '?'} symbols` : 'none. Run: mikiwame index');
+    row('Knowledge graph', rd.knowledge?.ready ? 'ok' : 'warn', rd.knowledge?.ready ? 'ready' : rd.knowledge?.available ? 'not built yet. Run: mikiwame index' : 'needs Node 22.5 or newer (the JSON index is used)');
     const eng = rd.engine;
-    row('Rust engine', eng?.state === 'ready' ? 'ok' : eng?.available ? 'warn' : 'warn', eng ? (eng.available ? `${eng.state}${eng.version ? ` v${eng.version}` : ''} (${eng.source})` : `not in use: ${eng.reason}. The JavaScript implementation runs instead.`) : 'unknown');
+    row('Fast indexer', eng?.state === 'ready' ? 'ok' : 'warn', eng ? (eng.available ? `native engine ${eng.state}${eng.version ? ` v${eng.version}` : ''} (${eng.source})` : `not used (${eng.reason}). Indexing runs in JavaScript: same results, slower on very large repositories.`) : 'unknown');
     try {
       const { stats } = await api('trace/list?limit=1', {}, 'status');
       row('Recorded traces', stats.recovered ? 'warn' : stats.traces ? 'ok' : 'warn', `${stats.traces} traces, ${stats.spans} spans, ${stats.durable ? 'saved on disk (.explain/traces.db)' : 'in memory only: lost when the server stops'}${stats.evicted ? `, ${stats.evicted} removed by retention` : ''}${stats.recovered ? `. The previous database was ${stats.recovered.reason}; it was kept aside and a new one started` : ''}`);
       const cov = (await api('trace/coverage', {}, 'status2')).files;
       const nodeFiles = cov.filter((f) => f.source === 'node');
-      row('Instrumentation', nodeFiles.length ? 'ok' : 'warn', nodeFiles.length ? `${nodeFiles.reduce((a, f) => a + f.functions.length, 0)} server functions in ${nodeFiles.filter((f) => f.functions.length).length} files` : 'no instrumented app has reported in. Start it with: explain trace -- node server.js');
+      row('Instrumentation', nodeFiles.length ? 'ok' : 'warn', nodeFiles.length ? `${nodeFiles.reduce((a, f) => a + f.functions.length, 0)} server functions in ${nodeFiles.filter((f) => f.functions.length).length} files` : 'no instrumented app has reported in. Start it with: mikiwame trace -- node server.js');
     } catch (e) { if (e.name !== 'AbortError') row('Traces', 'bad', e.message); }
   }
 
   // ---------- wiring ----------
   $('trace-record').onclick = () => traceClick();
   $('trace-refresh').onclick = () => refresh();
+  let armed = null;
   $('trace-clear').onclick = async () => {
+    // Deleting recordings is not undoable (they are saved on disk): the first press asks, the second deletes.
+    const b = $('trace-clear');
+    if (!armed) { b.textContent = `Delete ${traces.length} saved trace${traces.length === 1 ? '' : 's'}? Click again`; armed = setTimeout(() => { armed = null; b.textContent = 'Clear'; }, 4000); return; }
+    clearTimeout(armed); armed = null; b.textContent = 'Clear';
     try { await api('trace/clear', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }, 'mutate'); clearDetail(); traces = []; renderList(); note('Cleared the recorded traces.', 'info'); } catch (e) { note(`Could not clear: ${e.message}`, 'error'); }
   };
   $('status-refresh').onclick = () => renderStatus();

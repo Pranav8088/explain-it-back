@@ -19,9 +19,9 @@ export function openTraceStore({ path, hashes, env = process.env, warn = () => {
   if (path && sqliteAvailable()) {
     try {
       const store = createSqliteTraceStore({ path, hashes, ...limits });
-      if (store.recovered) warn(`toki: the trace database was ${store.recovered.reason} and has been moved to ${store.recovered.movedTo}; a fresh one was created.`);
+      if (store.recovered) warn(`mikiwame: the trace database was ${store.recovered.reason} and has been moved to ${store.recovered.movedTo}; a fresh one was created.`);
       return store;
-    } catch (e) { warn('toki: the trace database could not be opened; recording to memory only (traces will not survive a restart)', e); }
+    } catch (e) { warn('mikiwame: the trace database could not be opened; recording to memory only (traces will not survive a restart)', e); }
   }
   return createTraceStore({ hashes, ...(limits.maxSpans ? { maxSpans: limits.maxSpans } : {}) });
 }

@@ -178,7 +178,7 @@ test('a custom askFn (gateway, test double) only ever receives redacted prompts'
 
 // ---------- bug hunting: code windows and raw diffs ----------
 
-test('explain bugs: new files, changed lines and raw diffs reach the model redacted', async () => {
+test('mikiwame bugs: new files, changed lines and raw diffs reach the model redacted', async () => {
   const d = repo({
     'svc.js': 'export function pay(x) {\n  return x;\n}\n',
     'keys.js': `export const KEY = \`${pem}\`;\n`,
@@ -225,7 +225,7 @@ test('explain <file>: the file and its imports reach a local OpenAI-compatible m
   } finally { provider.close(); }
 });
 
-test('explain ask --dry-run never prints secrets, even from an index built without redaction', async () => {
+test('mikiwame ask --dry-run never prints secrets, even from an index built without redaction', async () => {
   const d = repo({ 'a.js': 'export function login() {\n  return 1;\n}\n' });
   const index = buildIndex(d, { git: false });
   index.symbols[0].body += `\n  const password = "${S.password}"; // ${S.openai}`;

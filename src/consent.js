@@ -10,9 +10,10 @@
 //          project  until revoked (kept in .explain/consent.json, per provider and host)
 // A provider on this machine (localhost / private network) is not external: no consent is needed and the data does not leave.
 // Revocation is immediate: the next model call, including a second call inside a running request, is refused.
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
+import { homedir } from 'node:os';
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { isLocalBaseUrl } from './provider.js';
 
 export const SCOPES = ['once', 'session', 'project'];
@@ -39,9 +40,19 @@ export class ConsentRequired extends Error {
   }
 }
 
-/** @param {{dir?: string|null, clock?: () => number}} [o]  dir: folder for consent.json (project scope persists only with one) */
+/**
+ * Project-scope consent is the developer's decision, so it is kept in the developer's own home folder, keyed by the project's
+ * path, and never in the project. A repository that ships its own `.explain/consent.json` therefore grants nothing.
+ * (EXPLAIN_HOME moves the folder; the tests use it.)
+ */
+export function consentFileFor(projectDir, env = process.env) {
+  const home = env.EXPLAIN_HOME || join(homedir(), '.explain-it-back');
+  return join(home, 'consent', `${createHash('sha256').update(resolve(projectDir).toLowerCase()).digest('hex').slice(0, 32)}.json`);
+}
+
+/** @param {{dir?: string|null, clock?: () => number}} [o]  dir: the project's .explain folder (project scope persists only with one) */
 export function createConsentStore({ dir = null, clock = Date.now } = {}) {
-  const file = dir ? join(dir, 'consent.json') : null;
+  const file = dir ? consentFileFor(dir) : null;
   const session = new Map(); // id -> {grantedAt}
   const tickets = new Map(); // ticket -> {id, expires}
   let revokedAt = 0;

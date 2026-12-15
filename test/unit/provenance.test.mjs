@@ -161,7 +161,7 @@ test('server (index path): invented citations are caught by the gate and never r
   } finally { server.close(); }
 });
 
-test('explain ask (index path) runs the same gate and prints which citations are real but unused', async () => {
+test('mikiwame ask (index path) runs the same gate and prints which citations are real but unused', async () => {
   const d = repo(CITE_REPO);
   const ixPath = join(d, 'ix.json');
   writeFileSync(ixPath, JSON.stringify(buildIndex(d, { git: false })));

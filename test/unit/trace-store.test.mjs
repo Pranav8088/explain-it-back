@@ -169,7 +169,7 @@ test('[sqlite] a database created by an older version is migrated in place: data
   old.close();
   const s = createSqliteTraceStore({ path });
   assert.equal(s.recovered, null, 'an OLD database is upgraded, not set aside');
-  assert.equal(s.stats().schema, 2);
+  assert.equal(s.stats().schema, TRACE_SCHEMA_VERSION);
   assert.equal(s.get(traceId).name, 'GET /old', 'existing data is intact');
   s.addBatch([span({ traceId, name: 'later child', parentId: spanId, t0: T0 + 1 })]);
   const t = s.get(traceId);

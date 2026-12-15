@@ -3,14 +3,18 @@
 // With a server (recommended):  <explain-widget server="/explain"></explain-widget>
 //   A developer tool: it needs a developer token unless the server is in local open mode, and then explains the
 //   code behind what is on screen — what / how / why / design / improvements / end-to-end flow / quiz.
-// Without a server: page-only explanations with the user's own key (Settings), or proxy-url="https://.../ask".
+// Without a server: page-only explanations through proxy-url="https://.../ask" (the key stays on your server).
 // Other attributes: provider="anthropic|openai"  model="..."
+// UNSAFE, local experiments only: the attribute unsafe-direct-browser makes the page call the AI provider itself with a key
+// typed into Settings. That key is then readable by every script on the page. It is kept in memory only (gone on reload),
+// never in localStorage or sessionStorage. Do not use it on a shared, deployed or production page.
 import { ask, defaultModel } from '../src/llm.js';
 import { parseIntent, performIntent } from '../src/nav.js';
 import { collectPageContext, buildSystemPrompt } from '../src/context.js';
 import { QUIZ_RULES, isQuizRequest, parseQuizCommand, quizStart, quizTurn } from '../src/quiz.js';
 import { renderMarkdown } from '../src/markdown.js';
-import { collectScreen, createRecorder } from './runtime.js';
+import { collectScreen } from './runtime.js';
+import { renderInvestigation } from './investigation.js';
 import { createBrowserTracer } from './trace.js';
 import { createWorkspace } from './workspace.js';
 
@@ -39,7 +43,7 @@ const LENS_TITLE = {
   bugs: 'Find bugs in it and the code it runs', flow: 'Trace the full flow, end to end',
 };
 // Quiz lives in the composer (its own button), so it is not repeated here.
-const TOOL_LENSES = [['overview', 'Architecture overview'], ['record', 'Record a click'], ['screen', 'Map this screen']];
+const TOOL_LENSES = [['overview', 'Architecture overview'], ['record', 'Trace a click: its requests and code'], ['screen', 'Map this screen']];
 // Line icons (24px grid, stroke = currentColor, so they follow the theme). Constant markup only: never built from data.
 const svg = (body) => `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">${body}</svg>`;
 const ICONS = {
@@ -187,10 +191,10 @@ class ExplainWidget extends HTMLElement {
         <div id="settings" hidden>
           <label data-direct>Provider <select id="provider"><option value="gemini">Google Gemini</option><option value="openai">OpenAI</option><option value="anthropic">Anthropic Claude</option><option value="openai-compatible">OpenAI-compatible / custom</option></select></label>
           <label data-direct data-baseurl>Base URL <input id="baseurl" placeholder="https://... (for OpenAI-compatible / local)"></label>
-          <label data-direct>API key <input id="key" type="password" autocomplete="off" placeholder="stored only in this browser"></label>
+          <label data-direct>API key <input id="key" type="password" autocomplete="off" placeholder="UNSAFE: kept in memory until you reload"></label>
+          <p data-direct class="eib-warn">Unsafe direct mode: any script on this page can read this key. Local experiments only, never on a shared or production page. Safer: run <code>mikiwame serve</code> and set <code>server=...</code>.</p>
           <label data-direct>Model <input id="model" placeholder="default"></label>
           <label data-server>Developer token <input id="devtoken" type="password" autocomplete="off" placeholder="unlocks the assistant"></label>
-          <label><input id="remember" class="eib-check" type="checkbox"> Remember keys on this device</label>
           <label><input id="speak" class="eib-check" type="checkbox"> Read answers aloud</label>
           <button id="save">Save</button>
         </div>
@@ -238,7 +242,7 @@ class ExplainWidget extends HTMLElement {
               <input id="trace-filter" type="search" placeholder="Filter traces (name, request, source)" aria-label="Filter traces" autocomplete="off" spellcheck="false">
               <ul id="trace-list" role="listbox" aria-label="Recorded traces"></ul>
               <p id="trace-nomatch" class="empty" hidden>No trace matches this filter.</p>
-              <p id="trace-empty" class="empty">No traces yet. Run your app with <code>explain trace -- node server.js</code>, choose <strong>Trace a click</strong>, then click something on the page.</p>
+              <p id="trace-empty" class="empty">No traces yet. Run your app with <code>mikiwame trace -- node server.js</code>, choose <strong>Trace a click</strong>, then click something on the page.</p>
               <div id="trace-head" hidden></div>
               <ul id="trace-tree" role="tree" aria-label="Steps of the selected trace"></ul>
               <details id="trace-coverage" hidden></details>
@@ -273,10 +277,10 @@ class ExplainWidget extends HTMLElement {
         $('input').focus();
         return;
       }
-      if (this.recorder?.active) {
+      if (this.tracer?.active) {
         e.preventDefault();
         e.stopPropagation();
-        this.recorder.cancel();
+        this.tracer.cancel();
         return;
       }
       if (!$('prompts').hidden) {
@@ -321,7 +325,7 @@ class ExplainWidget extends HTMLElement {
       $('mic').hidden = false;
       $('mic').onclick = () => this.#listen();
     }
-    for (const lbl of root.querySelectorAll('[data-direct]')) lbl.hidden = !!this.server;
+    for (const lbl of root.querySelectorAll('[data-direct]')) lbl.hidden = !this.#directMode();
     for (const lbl of root.querySelectorAll('[data-server]')) lbl.hidden = !this.server;
     for (const [group, list] of [['Ask', ASK_LENSES], ['Tools', TOOL_LENSES]]) {
       const g = document.createElement('div');
@@ -355,7 +359,6 @@ class ExplainWidget extends HTMLElement {
     $('provider').onchange = syncBaseUrlField;
     syncBaseUrlField();
     $('speak').checked = !!this.settings.speak;
-    $('remember').checked = !!this.secrets.remember;
 
     // Restore the conversation so it survives page navigations.
     const saved = this.#load(sessionStorage, CHAT_KEY, { open: false, msgs: [] });
@@ -380,25 +383,30 @@ class ExplainWidget extends HTMLElement {
   #load(store, key, fallback) {
     try { return JSON.parse(store.getItem(key)) || fallback; } catch { return fallback; }
   }
-  /** Secrets live apart from other settings. Older versions kept them in localStorage settings: moved out. */
+  /** Unsafe direct mode (the page calls the AI provider itself) only exists when the page author asked for it with unsafe-direct-browser. */
+  #directMode() { return !this.server && this.hasAttribute('unsafe-direct-browser'); }
+  /**
+   * The API key is never stored: it lives in this object until the page reloads. The developer token (it only unlocks
+   * your own local server, it is not an AI key) is kept in sessionStorage: this tab only, gone when the tab closes, so a
+   * multi-page app does not ask again on every page. Nothing secret is written to localStorage; what older versions left
+   * there is removed.
+   */
   #loadSecrets() {
-    const remembered = this.#load(localStorage, SECRETS_KEY, null);
-    const session = this.#load(sessionStorage, SECRETS_KEY, null);
-    const secrets = remembered ? { ...remembered, remember: true } : session || { remember: false };
+    try { localStorage.removeItem(SECRETS_KEY); } catch {}
+    const kept = this.#load(sessionStorage, SECRETS_KEY, null);
+    const secrets = { apiKey: '', devToken: kept?.devToken || this.settings.devToken || '' }; // a legacy API key is dropped, a legacy token moved
     if (this.settings.devToken || this.settings.apiKey) {
-      secrets.devToken ||= this.settings.devToken;
-      secrets.apiKey ||= this.settings.apiKey;
       delete this.settings.devToken;
       delete this.settings.apiKey;
       try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(this.settings)); } catch {}
-      this.#storeSecrets(secrets);
     }
+    this.#storeSecrets(secrets); // drops any API key an older version left in sessionStorage
     return secrets;
   }
-  #storeSecrets(secrets) {
-    const { remember, ...values } = secrets;
+  #storeSecrets({ devToken }) {
     try {
-      if (remember) { localStorage.setItem(SECRETS_KEY, JSON.stringify(values)); sessionStorage.removeItem(SECRETS_KEY); } else { sessionStorage.setItem(SECRETS_KEY, JSON.stringify(values)); localStorage.removeItem(SECRETS_KEY); }
+      if (devToken) sessionStorage.setItem(SECRETS_KEY, JSON.stringify({ devToken }));
+      else sessionStorage.removeItem(SECRETS_KEY);
     } catch {}
   }
   #persist() {
@@ -510,7 +518,7 @@ class ExplainWidget extends HTMLElement {
     let state = 'IDLE';
     if (!panel.hidden) {
       if (this.picking) state = 'ELEMENT_PICKING';
-      else if (this.recorder?.active) state = 'RECORDING';
+      else if (this.tracer?.active || this.workspace?.recording) state = 'RECORDING';
       else if (this.#pendingCtrl) state = 'AI_REQUEST_PENDING';
       else if (this.quiz) state = 'QUIZ_ACTIVE';
       else if (this.#dev && this.#currentElement()) state = 'LENS_SELECTION';
@@ -523,7 +531,7 @@ class ExplainWidget extends HTMLElement {
   }
   #cancelTransient() {
     this.#stopPick();
-    this.recorder?.cancel();
+    this.tracer?.cancel();
     this.#consentCancel?.(null);
     this.workspace?.cancel();
     this.#stopListening();
@@ -703,7 +711,7 @@ class ExplainWidget extends HTMLElement {
   #saveSettings() {
     const $ = this.$;
     this.settings = { provider: $('provider').value, baseUrl: $('baseurl').value.trim(), model: $('model').value.trim(), speak: $('speak').checked };
-    this.secrets = { apiKey: $('key').value || this.secrets.apiKey || '', devToken: $('devtoken').value || this.secrets.devToken || '', remember: $('remember').checked };
+    this.secrets = { apiKey: this.#directMode() ? ($('key').value || this.secrets.apiKey || '') : '', devToken: $('devtoken').value || this.secrets.devToken || '' };
     try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(this.settings)); } catch {}
     this.#storeSecrets(this.secrets);
     $('key').value = '';
@@ -711,11 +719,11 @@ class ExplainWidget extends HTMLElement {
     $('settings').hidden = true;
     $('gear').setAttribute('aria-expanded', 'false');
     if (this.server) {
-      this.#say('bot', this.secrets.devToken ? `Settings saved. The developer token is kept ${this.secrets.remember ? 'on this device' : 'for this tab only'}.` : 'Settings saved.');
+      this.#say('bot', this.secrets.devToken ? `Settings saved. The developer token is kept for this tab only.` : 'Settings saved.');
       this.#loadConfig();
     } else {
       const hasDirect = this.#canAsk();
-      this.#say('bot', hasDirect ? `Settings saved. Answers are on (${this.secrets.apiKey ? `key kept ${this.secrets.remember ? 'on this device' : 'for this tab only'}` : 'local endpoint'}).` : 'Settings saved. Without an API key only navigation works.');
+      this.#say('bot', hasDirect ? `Settings saved. Answers are on (${this.secrets.apiKey ? 'key kept in memory until you reload this page' : 'local endpoint'}).` : 'Settings saved. Without an API key only navigation works.');
     }
   }
   #loadConfig() {
@@ -768,7 +776,7 @@ class ExplainWidget extends HTMLElement {
     } else if (r.status === 'configured') {
       el.textContent = `${label} configured, not tested yet`;
     } else if (r.status === 'not_configured') {
-      el.textContent = 'No AI configured. Navigation, Map this screen and Record a click still work.';
+      el.textContent = 'No AI configured. Traces, the likely-cause ranking, Map this screen and navigation still work; questions and fix proposals need a provider.';
     } else {
       el.textContent = `AI ${r.status}: ${r.message}${r.hint ? ` ${r.hint}` : ''}`;
     }
@@ -892,7 +900,7 @@ class ExplainWidget extends HTMLElement {
       const row = el('div', 'evidence-row evidence-gate');
       const label = g.status === 'passed' ? 'checked: no problems found' : g.status === 'repaired' ? 'checked: rewritten once, then passed' : g.status === 'sanitized' ? `checked: ${(g.removed || 0) + (g.replaced || 0)} unsupported item${(g.removed || 0) + (g.replaced || 0) === 1 ? '' : 's'} removed` : 'could not be checked: model text not shown';
       row.append(badge(g.status === 'passed' ? 'valid' : g.status === 'failed' ? 'invalid' : 'partial', label));
-      if (g.language) row.append(el('span', 'muted', `language rules: ${g.language.percent}% of ${g.language.sentences} sentences`));
+      if (g.language) row.append(el('span', 'muted', `plain-language style check: ${g.language.percent}% of ${g.language.sentences} sentences (style only, not accuracy)`));
       box.append(row);
     }
     if (ev.recording) {
@@ -1098,18 +1106,22 @@ class ExplainWidget extends HTMLElement {
   #canAsk() {
     if (this.server) return !(this.config && (this.config.ai === false || !this.config.unlocked));
     const p = this.settings.provider || this.getAttribute('provider') || 'anthropic';
+    if (this.getAttribute('proxy-url')) return true; // the key stays on the page author's server
+    if (!this.#directMode()) return false;
     const base = this.settings.baseUrl || this.getAttribute('base-url');
-    return !!(this.secrets.apiKey || this.getAttribute('proxy-url') || (base && (p === 'openai-compatible' || p === 'openai')));
+    return !!(this.secrets.apiKey || (base && (p === 'openai-compatible' || p === 'openai')));
   }
   #cannotAskMessage(action = 'answer this') {
     if (this.server && this.config && !this.config.unlocked) return this.config.access === 'off' ? 'Developer access is off on this server.' : 'Enter the developer token in Settings to use the assistant.';
     if (this.server && this.config?.readiness?.ai) {
       const r = this.config.readiness.ai;
-      return `${r.message}${r.hint ? ` ${r.hint}` : ''} Navigation${this.#dev ? ', Map this screen, and Record a click' : ''} still work without AI.`;
+      return `${r.message}${r.hint ? ` ${r.hint}` : ''} Navigation${this.#dev ? ', Map this screen, and Traces' : ''} still work without AI.`;
     }
     return this.server
       ? `The server has no AI provider configured to ${action}. Set ANTHROPIC_API_KEY, OPENAI_API_KEY or OPENAI_BASE_URL on the server.`
-      : `Add an API key in Settings to ${action}. Navigation ("go to pricing") works without one.`;
+      : this.#directMode()
+        ? `Add an API key in Settings to ${action}. Navigation ("go to pricing") works without one.`
+        : `To ${action}, run "mikiwame serve" and add server="http://127.0.0.1:4500/explain" to this widget (your key stays on your machine). Navigation ("go to pricing") works without it.`;
   }
   #headers() {
     return { 'content-type': 'application/json', ...(this.secrets.devToken ? { 'x-explain-dev-token': this.secrets.devToken } : {}) };
@@ -1143,17 +1155,11 @@ class ExplainWidget extends HTMLElement {
           if (approval.ticket) payload.consentTicket = approval.ticket;
           this.#thinking(true);
         }
-        const res = await fetch(`${this.server}/${route}`, {
-          method: 'POST',
-          headers: this.#headers(),
-          signal: ctrl.signal,
-          body: JSON.stringify(payload),
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) {
-          if (res.status === 428) { await this.#loadConfig(); throw new Error('Nothing was sent: consent is needed. Ask again and approve what will be sent.'); }
-          if (res.status >= 500 || res.status === 429) this.#loadConfig();
-          throw new Error(data.error || `Request failed (${res.status})`);
+        const { ok, status, data } = await this.#fetchAnswer(route, payload, ctrl.signal);
+        if (!ok) {
+          if (status === 428) { await this.#loadConfig(); throw new Error('Nothing was sent: consent is needed. Ask again and approve what will be sent.'); }
+          if (status >= 500 || status === 429) this.#loadConfig();
+          throw new Error(data.error || `Request failed (${status})`);
         }
         if (this.config?.readiness?.ai && !this.config.readiness.ai.connected) this.#loadConfig();
         return { text: data.text ?? '', sources: data.sources || [], evidence: data.evidence || null, answerId: data.answerId || null };
@@ -1162,8 +1168,8 @@ class ExplainWidget extends HTMLElement {
       const el = this.selected && this.selected.isConnected !== false ? this.selected : null;
       const text = await ask({
         provider,
-        apiKey: this.secrets.apiKey,
-        baseUrl: this.settings.baseUrl || this.getAttribute('base-url') || undefined,
+        apiKey: this.#directMode() ? this.secrets.apiKey : undefined,
+        baseUrl: this.#directMode() ? (this.settings.baseUrl || this.getAttribute('base-url') || undefined) : undefined,
         model: this.settings.model || this.getAttribute('model') || defaultModel(provider),
         proxyUrl: this.getAttribute('proxy-url') || undefined,
         browser: true,
@@ -1176,9 +1182,94 @@ class ExplainWidget extends HTMLElement {
       if (mySeq === this.#reqSeq) {
         if (this.#pendingCtrl === ctrl) this.#pendingCtrl = null;
         this.#thinking(false);
+        this.#liveClear();
         this.#syncState();
       }
     }
+  }
+
+  /** Says what actually went wrong. A bare "Failed to fetch" never reaches the developer. */
+  #netError(e, { midAnswer = false } = {}) {
+    if (e?.name === 'AbortError') return e;
+    const looksNetwork = e instanceof TypeError || /failed to fetch|networkerror|load failed|network request failed|terminated|aborted/i.test(String(e?.message || ''));
+    if (!looksNetwork) return e;
+    const where = this.server || 'the assistant server';
+    return new Error(midAnswer
+      ? `The connection to ${where} dropped while the answer was being written. The server probably restarted, or the AI provider cut the response. Ask again; if it keeps happening, check the terminal running mikiwame.`
+      : `Cannot reach the assistant server (${where}). It is stopped or restarting. Check the terminal running mikiwame, then refresh this page.`);
+  }
+
+  /** POST a question and read the answer as it is written (newline-delimited JSON). Resolves {ok, status, data}; older servers answer in one JSON body, which also works. */
+  async #fetchAnswer(route, payload, signal) {
+    let res;
+    try {
+      res = await fetch(`${this.server}/${route}`, { method: 'POST', headers: this.#headers(), signal, body: JSON.stringify({ ...payload, stream: true }) });
+    } catch (e) { throw this.#netError(e); }
+    if (!/ndjson/i.test(res.headers.get('content-type') || '') || !res.body?.getReader) {
+      return { ok: res.ok, status: res.status, data: await res.json().catch(() => ({})) };
+    }
+    let buf = '';
+    let live = '';
+    let outcome = null;
+    const dec = new TextDecoder();
+    const reader = res.body.getReader();
+    const onLine = (line) => {
+      if (!line.trim()) return;
+      let ev;
+      try { ev = JSON.parse(line); } catch { return; }
+      if (ev.t === 'status') this.#thinkingText(ev.m);
+      else if (ev.t === 'reset') { live = ''; this.#liveSet(''); }
+      else if (ev.t === 'delta') { live += ev.d; this.#liveSet(live); }
+      else if (ev.t === 'done') outcome = { ok: true, status: 200, data: ev.data || {} };
+      else if (ev.t === 'error') { const { t, status, ...data } = ev; outcome = { ok: false, status: status || 500, data }; }
+    };
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        let i;
+        while ((i = buf.indexOf('\n')) >= 0) { onLine(buf.slice(0, i)); buf = buf.slice(i + 1); }
+      }
+      onLine(buf);
+    } catch (e) { throw this.#netError(e, { midAnswer: true }); }
+    if (!outcome) throw this.#netError(new TypeError('terminated'), { midAnswer: true });
+    return outcome;
+  }
+  #thinkingText(m) {
+    const t = this.$('log').querySelector('.thinking');
+    if (t && m) t.textContent = m; // the stylesheet animates the dots
+  }
+  #liveNode = null;
+  #liveFrame = 0;
+  /** The answer so far, shown while it is still being written (replaced by the checked final answer). */
+  #liveSet(text) {
+    if (!text) { this.#liveNode?.replaceChildren(); return; }
+    if (!this.#liveNode?.isConnected) {
+      const log = this.$('log');
+      log.querySelector('.thinking')?.remove();
+      const d = document.createElement('div');
+      d.className = 'msg bot live';
+      d.dataset.who = 'bot';
+      d.setAttribute('aria-hidden', 'true'); // the final answer is the one announced
+      log.append(d);
+      this.#liveNode = d;
+    }
+    this.#livePending = text;
+    if (this.#liveFrame) return;
+    this.#liveFrame = requestAnimationFrame(() => {
+      this.#liveFrame = 0;
+      const log = this.$('log');
+      const near = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
+      this.#liveNode?.replaceChildren(renderMarkdown(this.#livePending));
+      if (near) log.scrollTop = log.scrollHeight;
+    });
+  }
+  #livePending = '';
+  #liveClear() {
+    if (this.#liveFrame) { cancelAnimationFrame(this.#liveFrame); this.#liveFrame = 0; }
+    this.#liveNode?.remove();
+    this.#liveNode = null;
   }
 
   /** Dev lens buttons: ask about the picked element (or the page) through one lens. */
@@ -1284,40 +1375,78 @@ class ExplainWidget extends HTMLElement {
   #runtimeReady() {
     if (!this.server) return 'Recording needs the assistant server (it holds the code index).';
     if (!this.config?.unlocked) return 'Recording needs developer access (a valid developer token, or this server in local open mode).';
-    if (!this.config?.knowledge) return 'This server has no knowledge graph yet. Run: explain index';
+    if (!this.config?.knowledge) return 'This server has no knowledge graph yet. Run: mikiwame index';
     return null;
   }
   async #post(route, body) {
-    const res = await fetch(`${this.server}/${route}`, { method: 'POST', headers: this.#headers(), body: JSON.stringify(body) });
+    let res;
+    try { res = await fetch(`${this.server}/${route}`, { method: 'POST', headers: this.#headers(), body: JSON.stringify(body) }); } catch (e) { throw this.#netError(e); }
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
     return data;
   }
-  /** One real click, observed: the requests the app makes in the next 3 seconds, matched to routes. */
+  /**
+   * One real click, recorded: the click, the requests it makes (with their redacted headers and bodies), the backend work
+   * behind them where the backend is traced. Shown as an investigation card; the AI explains it only when asked.
+   */
   async #recordClick() {
     const myEpoch = this.#sessionEpoch;
     await this.#ensureConfig();
     if (myEpoch !== this.#sessionEpoch) return;
-    const why = this.#runtimeReady();
-    if (why) return this.#say('bot', why);
+    // Tracing a click needs the server and developer access. The knowledge graph is optional (it only adds link corroboration).
+    if (!this.server || !this.tracer) return this.#say('bot', 'Recording needs the assistant server (it keeps the recording and the code index).');
+    if (!this.config?.unlocked) return this.#say('bot', 'Recording needs developer access (a valid developer token, or this server in local open mode).');
     this.#stopPick();
-    const server = new URL(this.server, location.href).href;
-    this.recorder ||= createRecorder({ win: window, exclude: (url) => { try { return new URL(url, location.href).href.startsWith(server); } catch { return false; } } });
-    this.#say('bot', 'Recording. Click the element as a user would (the click really runs). Only the requests it makes in the next 3 seconds are recorded: method, path and status, never data. Esc cancels.');
+    this.#say('bot', 'Recording. Click the element as a user would (the click really runs). The requests it makes in the next few seconds are recorded with their headers and bodies. Passwords, tokens, cookies, keys and personal data are hidden before anything is stored, and nothing leaves this computer unless you ask the AI to explain it. Esc cancels.');
     this.#syncState();
-    const result = await this.recorder.record({ ignore: this, windowMs: 3000 });
+    const result = await this.tracer.record({ ignore: this });
     this.#syncState();
     if (myEpoch !== this.#sessionEpoch) return;
     if (!result) return this.#say('bot', 'Recording cancelled.');
-    this.selected = result.target;
-    this.selectedSnapshot = describeElement(result.target);
-    this.#showTarget();
+    if (result.target) {
+      this.selected = result.target;
+      this.selectedSnapshot = describeElement(result.target);
+      this.#showTarget();
+    }
     this.#syncState();
+    if (!result.traceId || (!result.delivered && result.error)) return this.#say('err', `Nothing was recorded: ${result.error || 'the click could not be traced'}.`);
+    this.#thinking(true);
     try {
-      const data = await this.#post('observe', { element: this.#currentElement(), page: this.#page(), requests: result.requests });
+      const res = await fetch(`${this.server}/investigate/flow?id=${encodeURIComponent(result.traceId)}`, { headers: this.#headers() }).catch((e) => { throw this.#netError(e); });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
       if (myEpoch !== this.#sessionEpoch) return;
-      this.#say('bot', data.text);
-    } catch (e) { this.#say('err', String(e.message || e)); }
+      // The flow is the evidence the next questions use: keep this recording open as the investigation context.
+      this.workspace?.openTrace(result.traceId).catch(() => {});
+      // The same observed requests also corroborate the code index's call -> route links (knowledge graph, when there is one).
+      const observed = data.flow.requests.filter((r) => r.status !== null).map((r) => ({ method: r.method, path: r.path, status: r.status, ms: Math.round(r.durMs), ...(r.thirdParty && r.url ? { host: String(r.url).split('/')[0] } : {}) }));
+      try {
+        if (!this.config?.knowledge) throw new Error('no knowledge graph');
+        const o = await this.#post('observe', { element: this.#currentElement(), page: this.#page(), requests: observed });
+        if (myEpoch === this.#sessionEpoch && o?.text) this.#say('bot', o.text);
+      } catch (e) { if (!/knowledge graph/i.test(String(e.message))) this.#say('err', String(e.message || e)); }
+      this.#thinking(false);
+      this.#showInvestigation(data.flow);
+    } catch (e) { this.#say('err', String(e.message || e)); } finally { this.#thinking(false); }
+  }
+  /** The investigation card, appended to the conversation. Its questions go through the same consent gate as any other. */
+  #showInvestigation(flow) {
+    const card = renderInvestigation(flow, {
+      ask: (q) => this.send(q),
+      fetchSource: async (file, line) => {
+        const res = await fetch(`${this.server}/source?file=${encodeURIComponent(file)}&line=${line}&context=6`, { headers: this.#headers() }).catch((e) => { throw this.#netError(e); });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+        return data;
+      },
+    });
+    const wrap = document.createElement('div');
+    wrap.className = 'msg bot';
+    wrap.dataset.who = 'bot';
+    wrap.append(card);
+    const log = this.$('log');
+    log.append(wrap);
+    log.scrollTop = log.scrollHeight;
   }
   /** Every interactive element on this screen, checked against the code index. No AI involved. */
   async #mapScreen() {
@@ -1443,7 +1572,7 @@ class ExplainWidget extends HTMLElement {
   }
   #startPick() {
     this.#stopPick();
-    this.recorder?.cancel();
+    this.tracer?.cancel();
     const outline = this.$('pick-outline');
     this.picking = true;
     this.$('pick')?.classList.add('on');

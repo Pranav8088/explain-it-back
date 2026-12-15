@@ -1,4 +1,4 @@
-<!-- toki PR template: copy to .github/pull_request_template.md -->
+<!-- mikiwame PR template: copy to .github/pull_request_template.md -->
 
 ### Why note
 - **What changed:**

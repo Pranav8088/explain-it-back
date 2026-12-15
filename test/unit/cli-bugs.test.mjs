@@ -24,7 +24,7 @@ function repo(files, { git = false } = {}) {
 
 // ---------- P1: --graph has two documented meanings ----------
 
-test('P1: `explain <file> --graph` prints the import graph; `explain index --graph <path>` still takes a path', () => {
+test('P1: `explain <file> --graph` prints the import graph; `mikiwame index --graph <path>` still takes a path', () => {
   const d = repo({ 'a.js': "import './b.js';\n", 'b.js': 'export const b = 1;\n' });
   for (const args of [[join(d, 'a.js'), '--graph'], ['--graph', join(d, 'a.js')], [join(d, 'a.js'), '--graph', '--depth', '1']]) {
     const r = run(args);
@@ -57,7 +57,7 @@ test('P12: numeric options reject non-numbers instead of silently doing nothing'
 
 // ---------- P13: file names git quotes ----------
 
-test('P13: explain bugs checks changed files with non-ASCII names, spaces and quotes', async () => {
+test('P13: mikiwame bugs checks changed files with non-ASCII names, spaces and quotes', async () => {
   // Windows forbids `"` in file names; elsewhere it is legal, and git C-quotes it even with core.quotepath=off.
   const quoted = process.platform === 'win32' ? [] : ['q"uote.js'];
   const d = repo({ 'café.js': 'export function f() {\n  return 1;\n}\n', 'my file.js': 'export function g() {\n  return 2;\n}\n', ...Object.fromEntries(quoted.map((q) => [q, 'export function h() {\n  return 3;\n}\n'])) }, { git: true });
@@ -75,7 +75,7 @@ test('P13: explain bugs checks changed files with non-ASCII names, spaces and qu
   assert.equal(unquoteGitPath('"b/q\\"uote.js"'), 'b/q"uote.js');
 });
 
-test('explain bugs <folder> works outside git, and refuses paths outside the project', async () => {
+test('mikiwame bugs <folder> works outside git, and refuses paths outside the project', async () => {
   const d = repo({ 'src/a.js': 'export function a() {\n  return 1;\n}\n', 'src/b.js': 'export function b() {\n  return 2;\n}\n', 'other.js': 'export function o() {\n  return 3;\n}\n' });
   const out = await cmdBugs({ root: d, target: 'src', dryRun: true });
   assert.match(out, /<code file="src\/a\.js"/);
@@ -146,7 +146,7 @@ test('P18 + P19: files left out are listed with a reason; edited files are repor
   const { index } = cmdIndex({ dir: d, graphify: false, log: (m) => logs.push(m) });
   assert.deepEqual(index.skipped.map((s) => s.path).sort(), ['big.js', 'min.js']);
   assert.match(index.skipped.find((s) => s.path === 'big.js').reason, /larger than/);
-  assert.match(logs.join('\n'), /not indexed: 2 files \(1 larger than 400 kB, 1 minified/);
+  assert.match(logs.join('\n'), /2 files skipped \(1 larger than 400 kB, 1 minified/);
 
   writeFileSync(join(d, 'app.js'), '// a new header\n// moves every line\nexport function pay() {\n  return 1;\n}\n'); // uncommitted
   const out = [];

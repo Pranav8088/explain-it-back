@@ -1,4 +1,4 @@
-// Runs the demo shop with the toki assistant: `npm run demo`, then open http://localhost:4173
+// Runs the demo shop with the mikiwame assistant: `npm run demo`, then open http://localhost:4173
 // Needs ANTHROPIC_API_KEY, OPENAI_API_KEY or OPENAI_BASE_URL for AI answers (navigation, Screen map, and Record click work without).
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';

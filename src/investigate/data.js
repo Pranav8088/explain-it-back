@@ -1,4 +1,4 @@
-// What toki keeps on disk, how to export an investigation, and how to delete it all.
+// What mikiwame keeps on disk, how to export an investigation, and how to delete it all.
 // Everything lives in <project>/.explain. Nothing is kept anywhere else and nothing is uploaded.
 import { existsSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { join } from 'node:path';
@@ -6,7 +6,7 @@ import { redact } from '../redact.js';
 
 const ITEMS = [
   { key: 'traces', files: ['traces.db', 'traces.db-wal', 'traces.db-shm'], what: 'Recorded executions: function names, file and line, timings, request paths (no bodies, headers or typed values).' },
-  { key: 'knowledge', files: ['knowledge.db', 'knowledge.db-wal', 'knowledge.db-shm'], what: 'The knowledge graph built from your code and docs (rebuildable with `explain index`).' },
+  { key: 'knowledge', files: ['knowledge.db', 'knowledge.db-wal', 'knowledge.db-shm'], what: 'The knowledge graph built from your code and docs (rebuildable with `mikiwame index`).' },
   { key: 'index', files: ['index.json', 'graph.json'], what: 'The code index: file paths, function names, call edges.' },
   { key: 'consent', files: ['consent.json'], what: 'Which AI providers you allowed to receive project data.' },
   { key: 'fixes', files: ['fixes', 'backups'], what: 'Fix proposals and the original files saved before a fix was applied. Deleting these removes the ability to roll back.' },

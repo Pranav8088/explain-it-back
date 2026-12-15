@@ -97,7 +97,7 @@ export function createRecorder({ source = 'node', context, sink, level = 'basic'
         done = true;
         const rec = {
           type: 'span', traceId, spanId, parentId, kind: o.kind || 'function', source, name, t0,
-          durMs: Math.max(0, perf.now() - p0), outcome: extra.error ? 'error' : 'ok',
+          durMs: Math.max(0, Number.isFinite(extra.durMs) ? extra.durMs : perf.now() - p0), outcome: extra.error ? 'error' : 'ok',
         };
         if (pid !== undefined) rec.pid = pid;
         if (o.file) rec.file = o.file;
@@ -110,6 +110,7 @@ export function createRecorder({ source = 'node', context, sink, level = 'basic'
         if (extra.error) rec.error = describeError(extra.error);
         if (extra.args) rec.args = extra.args;
         if (extra.ret) rec.ret = extra.ret;
+        if (extra.net) rec.net = extra.net;
         emit(rec);
       },
     };

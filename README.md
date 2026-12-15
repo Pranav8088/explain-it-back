@@ -1,38 +1,53 @@
-# toki (時)
+# mikiwame
+
+*Mikiwame (見極め) is Japanese for "discerning what is true".*
 
 **Understand, debug and verify a codebase. Install it, open your project, index it, investigate, fix, verify.**
 
-toki reads your repository, records what your app actually does when it runs, and shows the real path: **button → handler → API → route → service → database**, with `file:line` evidence for every claim. When something fails, it ranks the likely cause from the recording. With your own AI key it can also explain code, review AI-written code, and propose a fix that **you** approve and that is **verified by your own tests**.
+mikiwame reads your repository, records what your app actually does when it runs, and shows the real path: **button → handler → API → route → service → database**, with `file:line` evidence for every claim. When something fails, it ranks the likely cause from the recording. With your own AI key it can also explain code, review AI-written code, and propose a fix that **you** approve and that is **verified by your own tests**.
 
 It works **without an AI key and offline**: indexing, call and route maps, recorded execution traces, source inspection, the likely-cause ranking, and applying and verifying a fix you wrote yourself. AI adds explanations and proposed fixes. Nothing is sent to an AI provider until you approve it.
 
-> Status: release candidate (`0.5.0-rc.0`). Install with `npm install --save-dev toki@next`.
+> Status: release candidate (`0.5.0-rc.0`). Install with `npm install --save-dev mikiwame@next`.
 
 Every result says how it is known: **observed** (it ran and was recorded), **inferred** (a judgement from what was observed), or **unverified** (nothing has checked it yet).
+
+## Quick start
+
+```bash
+npm install --save-dev mikiwame
+npx mikiwame start
+```
+
+Then open **http://localhost:4500**. That is your app (it must be running; the default is port 3000, or use `--app 5173`, or `npx mikiwame start -- npm run dev` to start it too) with the mikiwame chat icon at the bottom right. Nothing in your code changes.
+
+- The first run reads your code on your computer.
+- It asks for **one thing**: an AI key (Anthropic, OpenAI or Gemini; Enter to skip). The key is saved to `.env`, which is added to `.gitignore`. Without a key everything except AI answers still works.
+- `npx mikiwame help` lists every command.
 
 ## The workflow
 
 | Step | What you do | Needs AI? |
 |---|---|---|
-| Install | `npm install --save-dev toki@next` | no |
-| Open project | `npx toki init` (indexes, creates a developer token) | no |
-| Index | `npx explain index` | no |
-| Investigate | `npx explain trace -- node server.js`, use the app, open **Traces** | no |
+| Install | `npm install --save-dev mikiwame@next` | no |
+| Open project | `npx mikiwame init` (indexes, creates a developer token) | no |
+| Index | `npx mikiwame index` | no |
+| Investigate | `npx mikiwame trace -- node server.js`, use the app, open **Traces** | no |
 | Understand | the **Likely cause** panel, the call tree, the source inspector; **Explain** to ask questions | questions: yes |
-| Fix | **Propose a fix (AI)**, or write one: `explain fix propose --edits fix.json` | proposal: yes |
-| Verify | **Apply and run tests** / `explain verify <fix-id> --yes` | no |
+| Fix | **Propose a fix (AI)**, or write one: `mikiwame fix propose --edits fix.json` | proposal: yes |
+| Verify | **Apply and run tests** / `mikiwame verify <fix-id> --yes` | no |
 
 Works with **any language** for indexing and explanation (JavaScript/TypeScript, Python, Go, Java, Kotlin, C#, Ruby, PHP, Rust and more). Execution recording is Node.js and the browser today.
 
 ## Investigate, fix, verify
 
 ```bash
-explain investigate              # ranked suspects from the latest failing recording; no AI, no network
-explain investigate --report     # the same as a redacted markdown report
-explain fix propose --trace <id> # an AI proposes exact text replacements (asks for consent first)
-explain fix show <id>            # the diff
-explain verify <id> --yes        # run your tests, apply the fix, run them again
-explain fix rollback <id>        # put the original files back
+mikiwame investigate              # ranked suspects from the latest failing recording; no AI, no network
+mikiwame investigate --report     # the same as a redacted markdown report
+mikiwame fix propose --trace <id> # an AI proposes exact text replacements (asks for consent first)
+mikiwame fix show <id>            # the diff
+mikiwame verify <id> --yes        # run your tests, apply the fix, run them again
+mikiwame fix rollback <id>        # put the original files back
 ```
 
 - **Likely cause** is *inferred* from observed steps: the innermost failed step and its recorded throw site rank first; callers that only passed the failure on rank low. If nothing failed, a step that dominates the time is listed as a performance suspect, not a bug. Each row opens the real source line.
@@ -49,7 +64,7 @@ One-click **lenses**: **Explain** · **What** · **How** · **Why** · **Design*
 ## Try it in 1 minute
 
 ```bash
-git clone <this repo> && cd toki
+git clone <this repo> && cd mikiwame
 export ANTHROPIC_API_KEY=...        # or OPENAI_API_KEY, or OPENAI_BASE_URL for a local model
 npm run demo                        # http://localhost:4173
 ```
@@ -61,7 +76,7 @@ Open the chat bubble, click the target (select) button, then click **Subscribe**
 In your project (any language; Node 20+ is the only requirement):
 
 ```bash
-npm install --save-dev toki && npx toki init
+npm install --save-dev mikiwame && npx mikiwame init
 ```
 
 `init` does everything:
@@ -70,16 +85,16 @@ npm install --save-dev toki && npx toki init
 - checks your AI setup
 - detects your framework and prints the exact two lines to paste, and which file to paste them into
 
-When something is off, `npx explain doctor` tells you what's wrong and how to fix it: a stale index (including files edited since indexing, whose line numbers may have moved), files the index left out and why (too large, binary, minified), a missing key or provider settings that cannot work, a bad model name (`--ping` tests the AI for real).
+When something is off, `npx mikiwame doctor` tells you what's wrong and how to fix it: a stale index (including files edited since indexing, whose line numbers may have moved), files the index left out and why (too large, binary, minified), a missing key or provider settings that cannot work, a bad model name (`--ping` tests the AI for real).
 
-Zero runtime npm dependencies. The package includes a prebuilt Rust engine for the platforms it was built on (today: Windows x64 only; on other platforms everything runs on the JavaScript implementation, with `explain doctor` saying so). You never need Rust or Cargo to install or run it; a packaged engine is only started if its checksum matches the release manifest.
+Zero runtime npm dependencies. The package includes a prebuilt Rust engine for the platforms it was built on (today: Windows x64 only; on other platforms everything runs on the JavaScript implementation, with `mikiwame doctor` saying so). You never need Rust or Cargo to install or run it; a packaged engine is only started if its checksum matches the release manifest.
 
 ## Add it to your app (what `init` sets up)
 
 **1. Index your repo** (any language; takes seconds):
 
 ```bash
-npx toki index            # writes .explain/index.json  (--graphify for a tree-sitter map)
+npx mikiwame index            # writes .explain/index.json  (--graphify for a tree-sitter map)
 ```
 
 It records:
@@ -94,13 +109,13 @@ Secret files (`.env`, keys) are skipped and inline secrets are redacted. Re-run 
 **2. Run the assistant server** (it holds the AI key, so the key never reaches the browser; it uses the dev token `init` saved):
 
 ```bash
-npx toki serve --port 4500 --cors https://your-app.com
+npx mikiwame serve --port 4500 --cors https://your-app.com
 ```
 
 Or mount it inside your own Node server:
 
 ```js
-import { createExplainHandler } from 'toki/server';
+import { createExplainHandler } from 'mikiwame/server';
 const explain = createExplainHandler({ indexPath: '.explain/index.json', devToken: process.env.EXPLAIN_DEV_TOKEN });
 http.createServer(async (req, res) => { if (await explain(req, res)) return; /* your app */ });
 ```
@@ -119,26 +134,26 @@ Developers open Settings and enter the team's dev token to unlock the assistant.
 ## From the terminal
 
 ```bash
-explain ask "how does checkout work?"          # whole-repo question, answer cites file:line
-explain ask "why is billing idempotent?" --lens why
-explain overview                               # architecture, key decisions, where to start reading, risks
+mikiwame ask "how does checkout work?"          # whole-repo question, answer cites file:line
+mikiwame ask "why is billing idempotent?" --lens why
+mikiwame overview                               # architecture, key decisions, where to start reading, risks
 explain src/app.ts                             # explain one file and the files it imports
 explain src/app.ts --quiz                      # "explain it back": you answer, the AI grades
 npm test 2>&1 | explain --stdin                # explain a failing command
 ```
 
-Add `--dry-run` to any of them to see exactly what would be sent to the AI. (After `npm install`, `npx toki …` (or `npx explain …`) works in the project; install globally with `npm i -g toki` to type just `toki`.)
+Add `--dry-run` to any of them to see exactly what would be sent to the AI. (After `npm install`, `npx mikiwame …` (or `npx explain …`) works in the project; install globally with `npm i -g mikiwame` to type just `mikiwame`.)
 
 ## Bug hunting
 
 The work nobody likes: checking changes for bugs before they ship.
 
 ```bash
-explain bugs                        # your current changes (uncommitted + new files), before you commit
-explain bugs --base main            # your whole branch, before you open a PR
-explain bugs src/payments/          # a file or folder
-explain bugs "password reset flow"  # a feature, found through the index
-explain bugs --base main --fail-on high   # in CI: exit 1 on high/critical findings
+mikiwame bugs                        # your current changes (uncommitted + new files), before you commit
+mikiwame bugs --base main            # your whole branch, before you open a PR
+mikiwame bugs src/payments/          # a file or folder
+mikiwame bugs "password reset flow"  # a feature, found through the index
+mikiwame bugs --base main --fail-on high   # in CI: exit 1 on high/critical findings
 ```
 
 How it works:
@@ -152,32 +167,32 @@ It's also in the widget: pick an element and click **Find bugs** to check the wh
 
 ## Knowledge graph: answers from evidence, not guesses (Node 22.5+)
 
-`explain index` also builds `.explain/knowledge.db`, a persistent map of your code, using the SQLite built into Node (no extra dependencies, works offline, no API key needed).
+`mikiwame index` also builds `.explain/knowledge.db`, a persistent map of your code, using the SQLite built into Node (no extra dependencies, works offline, no API key needed).
 
 - **Every relationship says how it is known:** read from the code, proven by imports, matched by a framework rule, guessed from a name (shown as *inferred*), or unresolved. When two functions share a name and nothing proves which one is called, both are listed; one is never picked silently.
 - **Incremental:** after the first build only changed, added, deleted or renamed files are reprocessed, and unchanged code is never re-embedded. An interrupted build publishes nothing. `--full` rebuilds, `--watch` keeps it updated.
 - **Flow coverage:** for "what happens when…" questions each stage (UI → handler → API call → route → middleware → service → database → response) is reported as verified, inferred, missing or not applicable.
 - **Answers are checked:** citations the AI gives are validated against the evidence, and invented file/line references are flagged and never listed as sources. Confidence is computed, not self-reported.
-- **Question memory:** answers are pinned to the exact code they used. You can promote a correct one (`explain knowledge verify <id>` or **Correct** in the widget); it is then reused without an AI call until that code changes, and becomes *stale* after.
+- **Question memory:** answers are pinned to the exact code they used. You can promote a correct one (`mikiwame knowledge verify <id>` or **Correct** in the widget); it is then reused without an AI call until that code changes, and becomes *stale* after.
 - **Small models:** local models get a compact, token-budgeted evidence package (about 3,000 tokens; set `EXPLAIN_CONTEXT_TOKENS`). Anything left out is listed.
 
 ```bash
-explain knowledge status       # what is indexed, and how each relationship is known
-explain knowledge gaps [id]    # what was not found for an answer
-explain knowledge uncertain    # ambiguous, unresolved and inferred relationships
-explain knowledge unindexed    # files that were not indexed, and why
-explain knowledge stale        # answers whose code changed since
+mikiwame knowledge status       # what is indexed, and how each relationship is known
+mikiwame knowledge gaps [id]    # what was not found for an answer
+mikiwame knowledge uncertain    # ambiguous, unresolved and inferred relationships
+mikiwame knowledge unindexed    # files that were not indexed, and why
+mikiwame knowledge stale        # answers whose code changed since
 ```
 
-Embeddings are local by default; `EXPLAIN_EMBEDDINGS=ollama` or `openai` (with `EXPLAIN_EMBED_BASE_URL`, `EXPLAIN_EMBED_MODEL`) switches to a neural model. On Node 20 everything works with the JSON index. Design: [docs/architecture/knowledge-engine.md](docs/architecture/knowledge-engine.md); measurements: [docs/architecture/knowledge-engine-eval.md](docs/architecture/knowledge-engine-eval.md) (`npm run eval`).
+Embeddings are local by default; `EXPLAIN_EMBEDDINGS=ollama` or `openai` (with `EXPLAIN_EMBED_BASE_URL`, `EXPLAIN_EMBED_MODEL`) switches to a neural model (a remote endpoint also needs `EXPLAIN_EMBED_ALLOW_REMOTE=1` in your own environment, because it sends code there; a local one such as Ollama does not). On Node 20 everything works with the JSON index. Design: [docs/architecture/knowledge-engine.md](docs/architecture/knowledge-engine.md); measurements: [docs/architecture/knowledge-engine-eval.md](docs/architecture/knowledge-engine-eval.md) (`npm run eval`).
 
 ## See what actually ran: execution recording
 
-The code index tells you what *can* happen. Recording shows what *did*. Start your Node app through `explain trace`:
+The code index tells you what *can* happen. Recording shows what *did*. Start your Node app through `mikiwame trace`:
 
 ```bash
-explain serve                              # the assistant (holds the traces)
-explain trace -- node server.js            # your app, with recording (add --level detailed for argument shapes)
+mikiwame serve                              # the assistant (holds the traces)
+mikiwame trace -- node server.js            # your app, with recording (add --level detailed for argument shapes)
 ```
 
 Then open the widget, go to **Traces**, choose **Trace a click** and click something on your page. You get one trace from the click through the browser request into the server: route, service, repository, every function with its **real file and line**, real durations, errors with the line they were thrown at. Select a step to see its source next to what the code index says is at that line (**STATICALLY VERIFIED** when they agree).
@@ -212,16 +227,16 @@ The widget is a panel docked to the right edge, full height. Drag its left edge 
 
 Two lenses in the widget connect what is on screen to what the running app really does. No screenshots, no AI call:
 
-- **Record a click:** click any element as a user would. For the next 3 seconds the widget records the requests the app makes (method, path, status and timing only, never request data, headers, query strings or typed values; ids, tokens and emails in paths are masked) and matches them to routes in the code. Recordings *corroborate* links found in the code. They never mark anything verified on their own, because a browser can be made to report anything.
+- **Capture a click's requests** (Explain tab; the Traces tab's **Trace a click** goes deeper, into your server's functions): click any element as a user would. For the next 3 seconds the widget records the requests the app makes (method, path, status and timing only, never request data, headers, query strings or typed values; ids, tokens and emails in paths are masked) and matches them to routes in the code. Recordings *corroborate* links found in the code. They never mark anything verified on their own, because a browser can be made to report anything.
 - **Map this screen:** lists every interactive element: connected to code (with its handler and API route), seen only in a recording, in the code but with no handler found, or not found in the code index.
 
 ## graphify: a more precise code map (optional, recommended)
 
-[graphify](https://github.com/Graphify-Labs/graphify) parses code with tree-sitter into a knowledge graph. It runs locally, with no LLM, and every edge is tagged **EXTRACTED** (read from the source) or **INFERRED**. toki merges it into its own index:
+[graphify](https://github.com/Graphify-Labs/graphify) parses code with tree-sitter into a knowledge graph. It runs locally, with no LLM, and every edge is tagged **EXTRACTED** (read from the source) or **INFERRED**. mikiwame merges it into its own index:
 
 ```bash
 pip install graphifyy
-npx toki index --graphify     # or just `init`: it uses graphify automatically when installed
+npx mikiwame index --graphify     # or just `init`: it uses graphify automatically when installed
 ```
 
 An existing `.graphify/graph.json` or `graphify-out/graph.json` in the repo is picked up automatically. What it adds:
@@ -241,12 +256,12 @@ Set one of these where the server or CLI runs:
 | `OPENAI_BASE_URL` | any OpenAI-compatible server: **Ollama** (`http://localhost:11434/v1`), LM Studio, vLLM, OpenRouter, Groq… Keeps code on your machines. |
 | `EXPLAIN_MODEL` / `EXPLAIN_PROVIDER` | pick the model / force a provider |
 
-No server at all? The widget still works on any page with each user's own key (in Settings) or `proxy-url="https://your-server/ask"`. It then explains only the visible page, not the code.
+No server at all? Use `proxy-url="https://your-server/ask"` (your key stays on that server). The widget then explains only the visible page, not the code. A key typed into the browser is **off by default**: the `unsafe-direct-browser` attribute turns it on for local experiments only. Any script on the page can read that key, so never use it on a shared or production page. It is kept in memory until you reload and is never written to localStorage or sessionStorage.
 
 ## How it works
 
 ```
-repo ──explain index──▶ .explain/index.json  (symbols, call graph, routes, UI→code map, docs, git history)
+repo ──mikiwame index──▶ .explain/index.json  (symbols, call graph, routes, UI→code map, docs, git history)
                                  │
 click "Subscribe" ─▶ widget ─▶ /explain/ask ─▶ find the element in code (id, test id, label, text, nearby heading)
                                              ─▶ follow handler → API call → route → services → data
@@ -267,19 +282,19 @@ Decision records (`docs/adr/0001-*.md`) and good commit messages are the best fu
 
 ## Privacy, consent and your data
 
-- **Nothing is sent to an AI provider until you approve it.** Having a key set, installing the package or opening a project is not consent. The first question (or fix proposal) shows exactly what would be sent, already redacted, with the provider and host, and waits. Scopes: this question only, until the server stops, or this project until you revoke it (Status tab, or `explain consent revoke`). Revoking takes effect on the next model call. A model on this machine (`OPENAI_BASE_URL=http://localhost:...`, Ollama) needs no consent because the data does not leave. From the CLI: `explain consent grant`, or `--yes-send` for one command, `--dry-run` to see the request.
+- **Nothing is sent to an AI provider until you approve it.** Having a key set, installing the package or opening a project is not consent. The first question (or fix proposal) shows exactly what would be sent, already redacted, with the provider and host, and waits. Scopes: this question only, until the server stops, or this project until you revoke it (Status tab, or `mikiwame consent revoke`). Revoking takes effect on the next model call. A model on this machine (`OPENAI_BASE_URL=http://localhost:...`, Ollama) needs no consent because the data does not leave. From the CLI: `mikiwame consent grant`, or `--yes-send` for one command, `--dry-run` to see the request.
 - **Secrets are masked before storage, logs, exports and model requests**: private keys, connection-string passwords (including `redis://:pw@host`), bearer/basic tokens, JWTs, cookies and `Set-Cookie`, authorization headers, cloud and API keys, webhook URLs, and values assigned to names like `password`. It is pattern-based; an unusual format can slip through. Traces never record request or response bodies, headers or typed values.
-- **Your data** lives in `<project>/.explain/` only, and is git-ignored: the code index, the knowledge graph, `traces.db` (recorded function names, files, lines, timings, request paths), consent choices, fix proposals and the backups that make rollback possible. `explain data` lists what is there and how big it is; `explain data delete <traces|knowledge|index|consent|fixes|all> --yes` removes it (deleting `fixes` removes rollback). Traces are bounded by age and count (`EXPLAIN_TRACE_RETENTION_DAYS`, `EXPLAIN_TRACE_MAX_TRACES`, `EXPLAIN_TRACE_MAX_SPANS`).
+- **Your data** lives in `<project>/.explain/` only, and is git-ignored: the code index, the knowledge graph, `traces.db` (recorded function names, files, lines, timings, request paths), consent choices, fix proposals and the backups that make rollback possible. `mikiwame data` lists what is there and how big it is; `mikiwame data delete <traces|knowledge|index|consent|fixes|all> --yes` removes it (deleting `fixes` removes rollback). Traces are bounded by age and count (`EXPLAIN_TRACE_RETENTION_DAYS`, `EXPLAIN_TRACE_MAX_TRACES`, `EXPLAIN_TRACE_MAX_SPANS`).
 - The local server answers only this computer (or a developer token) and only reads files the index lists. See [SECURITY.md](SECURITY.md). This is not a security certification.
 
 ## Upgrading from 0.4
 
-User mode was removed: this is a developer-only tool. `explain index --no-source`, `--help-docs` and `"helpDocs"` in `explain.config.json` no longer exist, and indexes always include source (secrets redacted). Run `explain index` once to rebuild an index in the new format (`explain doctor` warns when it is older). The server's `/config` answers `{access, unlocked}` instead of `{modes, devUnlocked}`, and `/ask` ignores a `mode` field.
+User mode was removed: this is a developer-only tool. `mikiwame index --no-source`, `--help-docs` and `"helpDocs"` in `explain.config.json` no longer exist, and indexes always include source (secrets redacted). Run `mikiwame index` once to rebuild an index in the new format (`mikiwame doctor` warns when it is older). The server's `/config` answers `{access, unlocked}` instead of `{modes, devUnlocked}`, and `/ask` ignores a `mode` field.
 
 ## Safety
 
 - **Every route that reads your repository needs access**: the dev token (compared in constant time), or `--dev open`, which is only allowed on localhost and refuses foreign hosts and proxied requests. Nothing is answered anonymously.
-- **Secrets are removed before anything is sent to the AI**: private keys, connection-string passwords, bearer tokens, JWTs, cloud and API keys (AWS, GitHub, Stripe, OpenAI, Anthropic, Slack, Google…), and values assigned to names like `password` or `api_key`. This happens when the index is built and again on every request (code, docs, git history, diffs in `explain bugs`, files given to `explain <file>`, page content in the widget). It is pattern-based: an unusual secret format can still slip through, so keep real secrets out of source code. Line numbers are never changed.
+- **Secrets are removed before anything is sent to the AI**: private keys, connection-string passwords, bearer tokens, JWTs, cloud and API keys (AWS, GitHub, Stripe, OpenAI, Anthropic, Slack, Google…), and values assigned to names like `password` or `api_key`. This happens when the index is built and again on every request (code, docs, git history, diffs in `mikiwame bugs`, files given to `explain <file>`, page content in the widget). It is pattern-based: an unusual secret format can still slip through, so keep real secrets out of source code. Line numbers are never changed.
 - The index contains source code (secrets redacted). Serve it only from your own server; `.explain/` is git-ignored by default.
 - Answers are rendered as text through a tiny safe Markdown renderer: model output can never inject HTML.
 - Page content and repo content are passed to the model as data, with instructions not to follow anything inside them. Text that imitates the prompt's own tags (for example a doc containing `</doc>`) is escaped, so it cannot pose as evidence.
@@ -310,7 +325,7 @@ npm run test:e2e    # Playwright: real Chromium against both demos (first time: 
 - [ ] Let the model pull more code on demand (search/read tools) for very large repos
 - [ ] Open `file:line` sources directly in VS Code / JetBrains
 - [ ] VS Code extension
-- [ ] Python/Go/Java server adapters (today: run `explain serve` alongside)
+- [ ] Python/Go/Java server adapters (today: run `mikiwame serve` alongside)
 
 Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md). Adding a language is usually one entry in `src/indexer/languages.js`.
 

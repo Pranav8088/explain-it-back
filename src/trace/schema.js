@@ -3,6 +3,7 @@
 // ids and enums are checked, unknown fields are dropped.
 import { isSpanId, isTraceId } from './ids.js';
 import { scrub } from './redact.js';
+import { cleanNet } from './net.js';
 
 export const SCHEMA_VERSION = 1;
 export const KINDS = new Set(['http.server', 'http.client', 'function', 'dom.event', 'exception', 'logpoint', 'browser.nav']);
@@ -67,6 +68,8 @@ export function validateSpan(raw) {
   }
   if (Array.isArray(raw.args)) span.args = raw.args.slice(0, 8).map((a) => cleanAttrs({ a })?.a).filter(Boolean);
   if (raw.ret && typeof raw.ret === 'object') span.ret = cleanAttrs({ r: raw.ret })?.r;
+  // What a request looked like (headers, bodies), redacted again here: the sender is never trusted.
+  if (raw.kind === 'http.client' && raw.net) { const net = cleanNet(raw.net); if (net) span.net = net; }
   return { ok: true, span };
 }
 
