@@ -28,3 +28,13 @@ Scope: everything added or changed in this work. Method: reading the code paths 
 - **Heuristic claim detection** in the gate is English-only and can miss a false statement phrased unusually.
 - **Browser recorder** patches `fetch`/XHR only while armed; a page that replaces `fetch` during recording could interfere (it only restores its own wrapper).
 - Engine binaries are only built and verified for Windows x64 here.
+
+## Release-candidate additions (0.5.0-rc.0)
+| Area | State | Evidence |
+|---|---|---|
+| Fix application | Paths validated (relative, no `.git`/`node_modules`/`.explain`, no secret or lock files), symlink escape refused, secret-looking text refused, hash check against the previewed file, atomic write, all-or-nothing, backup before write, rollback refuses a file edited later. Needs `confirm: true`. | `investigate.test.mjs` |
+| Test execution | Command is `npm test` from package.json only (never from a request). Developer access + `confirm` required. Output redacted and capped; timeout and cancel kill the process tree. `NODE_TEST_CONTEXT` is removed so a nested run cannot report a false pass. | `investigate.test.mjs` |
+| AI fix proposal | Goes through the same consent gate and redaction as questions; preview sends nothing; a proposal is validated against real files, so an invented anchor or a secret/path-escape edit changes nothing. | `investigate.test.mjs`, `investigate.e2e.mjs` |
+| Masking gaps found and fixed | Cookie in code (`headers["cookie"] = "…"`), DSN with empty user (`redis://:pw@host`), Slack webhook URL. | `redaction.test.mjs` |
+| Data controls | `explain data` inventory, per-kind delete with confirmation, redacted report export. | `investigate.test.mjs` |
+Remaining: verification executes project code with the user's permissions (by design); backups are verbatim copies of changed files.

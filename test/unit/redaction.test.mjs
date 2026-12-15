@@ -248,3 +248,15 @@ test('widget direct mode: page content is redacted before it is sent from the br
     assert.doesNotMatch(body, LEAK, JSON.stringify(options));
   }
 });
+
+test('redactSecrets: cookies in code, passwordless-user DSNs and webhook URLs (found by the release review)', () => {
+  for (const s of [
+    'headers["cookie"] = "sid=PLANTEDcookie123456789"',
+    '{"set-cookie": "sid=PLANTEDcookie123456789; Path=/"}',
+    'redis://:PLANTEDpw12345@cache.internal:6379/0',
+    'https://hooks.slack.com/services/T000AAA/B000BBB/PLANTEDwebhook0123456789',
+    'Cookie: session=PLANTEDcookie123456789; theme=dark',
+    'mongodb+srv://app:PLANTEDpw12345@cluster0.example.net/db',
+  ]) assert.doesNotMatch(redactSecrets(s).text, /PLANTED/, s);
+  for (const ok of ['const cookie = `${name}=1`', 'cookie: parseCookie(req)', 'http://localhost:3000/x', 'cookie = req.headers.cookie']) assert.equal(redactSecrets(ok).text, ok, ok);
+});

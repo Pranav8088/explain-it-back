@@ -65,6 +65,119 @@ export function createWorkspace({ root, server, headers, config, reloadConfig = 
   const abortAll = () => { for (const c of ctrls.values()) c.abort(); ctrls.clear(); };
   const unlocked = () => !!config()?.unlocked;
 
+
+  // ---------- investigate: likely cause -> proposed fix -> verify ----------
+  const ROLE = { origin: 'starts the failure', propagated: 'passed the failure on', slow: 'slow' };
+  async function renderInvest() {
+    const box = $('invest');
+    if (!box) return;
+    $('invest-consent').replaceChildren();
+    if (!current || !unlocked()) { box.hidden = true; box.replaceChildren(); return; }
+    const id = current.traceId;
+    let a;
+    try { a = await api(`investigate/suspects?id=${id}`, {}, 'invest'); } catch (e) { if (e.name !== 'AbortError') { box.hidden = true; } return; }
+    if (destroyed || current?.traceId !== id) return;
+    box.hidden = false;
+    box.replaceChildren();
+    const head = h('div', 'inv-head');
+    head.append(h('strong', null, 'Likely cause'), h('span', 'badge badge--inferred', 'INFERRED'));
+    box.append(head, h('p', 'inv-sum', a.summary));
+    if (a.suspects.length) {
+      const ul = h('ol', 'inv-list');
+      for (const s of a.suspects.slice(0, 4)) {
+        const li = h('li');
+        const b = h('button', 'linkish', `${s.name}${s.file ? `  ${s.file}${s.line ? `:${s.line}` : ''}` : ''}`);
+        b.type = 'button'; b.title = s.reasons.join(' ');
+        b.onclick = () => selectSpan(s.spanId, { focus: true });
+        li.append(b, h('span', 'muted', ` — ${ROLE[s.role] || s.role}${s.stale ? ' · code changed since' : ''}`));
+        ul.append(li);
+      }
+      box.append(ul);
+    }
+    const bar = h('div', 'inv-actions');
+    if (a.suspects.some((s) => s.file) && a.basis === 'failure') {
+      if (config()?.ai) {
+        const fix = h('button', 'tv-primary', 'Propose a fix (AI)'); fix.type = 'button';
+        fix.onclick = () => proposeFix(fix);
+        bar.append(fix);
+      } else bar.append(h('span', 'muted', 'No AI provider is set up, so no fix is proposed. The ranking above needs none.'));
+    }
+    const rep = h('button', null, 'Copy report'); rep.type = 'button';
+    rep.onclick = async () => {
+      try { const r = await api(`investigate/report?id=${id}`, {}, 'report'); await navigator.clipboard.writeText(r.markdown); note('Report copied (secrets removed).'); } catch (e) { note(`Could not copy the report: ${e.message}`, 'error'); }
+    };
+    bar.append(rep);
+    box.append(bar, h('div', 'inv-fix'));
+  }
+
+  async function proposeFix(btn) {
+    const slot = $('invest').querySelector('.inv-fix');
+    const payload = { traceId: current.traceId };
+    btn.disabled = true;
+    slot.replaceChildren(h('p', 'muted', 'Asking the AI for a fix…'));
+    try {
+      const c = config()?.readiness?.consent;
+      if (c?.enforced && !c.status?.granted) {
+        slot.replaceChildren();
+        const approval = await host.approveSend('fix/propose', payload, undefined, $('invest-consent'));
+        if (!approval) { slot.replaceChildren(h('p', 'muted', 'Not sent. Nothing left your machine.')); return; }
+        if (approval.ticket) payload.consentTicket = approval.ticket;
+        slot.replaceChildren(h('p', 'muted', 'Asking the AI for a fix…'));
+      }
+      const r = await api('fix/propose', { method: 'POST', body: JSON.stringify(payload) }, 'propose');
+      if (!r.fix) { slot.replaceChildren(h('p', 'muted', r.note || 'The AI did not propose a change.'), r.rationale ? h('p', null, r.rationale) : h('span')); return; }
+      renderFix(slot, r.fix);
+    } catch (e) {
+      if (e.name === 'AbortError') return;
+      slot.replaceChildren(h('p', 'warn', e.status === 428 ? 'Nothing was sent: consent is needed. Try again and approve what will be sent.' : `No fix: ${e.message}`));
+    } finally { btn.disabled = false; }
+  }
+
+  async function renderFix(slot, fix) {
+    let tests = null;
+    try { tests = (await api('tests/detect', {}, 'tests')).command; } catch { /* shown as "no tests" */ }
+    slot.replaceChildren();
+    const card = h('section', 'inv-card');
+    card.append(h('div', 'inv-head'), h('p', 'inv-sum', fix.rationale || ''));
+    card.firstChild.append(h('strong', null, 'Proposed fix'), h('span', 'badge badge--unknown', fix.source === 'ai' ? 'AI-PROPOSED · UNVERIFIED' : 'UNVERIFIED'));
+    const pre = h('pre', 'src inv-diff');
+    for (const line of fix.diff.split('\n')) pre.append(h('div', line.startsWith('+ ') ? 'src-line inv-add' : line.startsWith('- ') ? 'src-line inv-del' : 'src-line', line || ' '));
+    const out = h('div', 'inv-out');
+    const bar = h('div', 'inv-actions');
+    const go = h('button', 'tv-primary', tests ? 'Apply and run tests' : 'Apply (no tests to run)'); go.type = 'button';
+    const no = h('button', null, 'Discard'); no.type = 'button';
+    const undo = h('button', null, 'Roll back'); undo.type = 'button'; undo.hidden = true;
+    bar.append(go, no, undo);
+    card.append(pre, h('p', 'muted', tests ? `Your tests (${tests.command}) run first, then the fix is applied, then they run again. If the fix makes passing tests fail, it is rolled back automatically. Nothing changes until you press the button.` : 'This project has no test script, so the fix cannot be verified. Applying it changes your files; you can roll it back.'), bar, out);
+    slot.append(card);
+    no.onclick = () => slot.replaceChildren();
+    undo.onclick = async () => {
+      try { await api('fix/rollback', { method: 'POST', body: JSON.stringify({ id: fix.id }) }, 'rollback'); out.replaceChildren(h('p', null, 'Rolled back. Your files are as they were.')); undo.hidden = true; } catch (e) { out.replaceChildren(h('p', 'warn', e.message)); }
+    };
+    go.onclick = async () => {
+      go.disabled = no.disabled = true;
+      const stop = h('button', null, 'Cancel'); stop.type = 'button';
+      out.replaceChildren(h('p', 'muted', tests ? 'Running your tests, applying the fix, running them again. This can take a while.' : 'Applying…'), stop);
+      stop.onclick = () => abortAll();
+      try {
+        if (!tests) {
+          await api('fix/apply', { method: 'POST', body: JSON.stringify({ id: fix.id, confirm: true }) }, 'apply');
+          out.replaceChildren(h('p', null, 'Applied. NOT verified: no tests were run.'));
+          undo.hidden = false;
+        } else {
+          const v = await api('fix/verify', { method: 'POST', body: JSON.stringify({ id: fix.id, confirm: true }) }, 'verify');
+          out.replaceChildren(h('p', v.verdict === 'fixed' ? 'inv-ok' : 'warn', v.message));
+          const d = h('details'); d.append(h('summary', null, 'Test output'));
+          d.append(h('pre', 'src', `before: ${v.before?.ok ? 'pass' : 'FAIL'}\n${v.before?.output || ''}\n\nafter: ${v.after ? (v.after.ok ? 'pass' : 'FAIL') : 'not run'}\n${v.after?.output || ''}`));
+          out.append(d);
+          undo.hidden = !v.applied;
+        }
+      } catch (e) {
+        out.replaceChildren(h('p', 'warn', e.name === 'AbortError' ? 'Cancelled. If the fix had been applied it was rolled back.' : `Could not verify: ${e.message}`));
+      } finally { go.disabled = no.disabled = false; go.hidden = true; }
+    };
+  }
+
   // ---------- list ----------
   function renderList() {
     const ul = $('trace-list');
@@ -115,6 +228,7 @@ export function createWorkspace({ root, server, headers, config, reloadConfig = 
     $('span-detail').replaceChildren(h('p', 'empty', 'Select a trace, then a step, to inspect it.'));
     $('span-source').replaceChildren();
     $('trace-coverage').hidden = true;
+    if ($('invest')) { $('invest').hidden = true; $('invest').replaceChildren(); }
   }
 
   async function openTrace(id, { select } = {}) {
@@ -126,6 +240,7 @@ export function createWorkspace({ root, server, headers, config, reloadConfig = 
       renderList();
       renderHead();
       renderTree();
+      renderInvest();
       selectSpan(select && rows.some((r) => r.n.spanId === select) ? select : rows[0]?.n.spanId);
       renderCoverage();
     } catch (e) {

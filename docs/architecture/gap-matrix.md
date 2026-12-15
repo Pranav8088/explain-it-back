@@ -4,7 +4,7 @@ Status words: **VERIFIED** (implemented and tested in this repo), **PARTIAL**, *
 
 | North-star requirement | Status | What exists / what is missing |
 |---|---|---|
-| Works with no API key, offline | **PARTIAL** | Verified without AI: indexing, call/route/frontend-API mapping, knowledge graph, recording, trace view, source inspector, stale detection, gap reports, evidence-only summary. Missing: a deterministic "investigate this failure" command that ranks suspects from a trace without a model (basic rules). |
+| Works with no API key, offline | **PARTIAL** | Verified without AI: indexing, call/route/frontend-API mapping, knowledge graph, recording, trace view, source inspector, stale detection, gap reports, evidence-only summary. Also verified: `explain investigate` and the Likely cause panel rank suspects from a trace with no model. |
 | Source indexing, function map, API endpoints, frontend-to-backend | **VERIFIED** | JS regex indexer (many languages), knowledge graph with provenance, Rust tree-sitter slice (JS/TS only, not default). |
 | Dependency graph, call hierarchy | **PARTIAL** | Static call edges with provenance exist; no graph visualisation view. |
 | Static data-flow / control-flow | **MISSING** | Not started. |
@@ -14,14 +14,14 @@ Status words: **VERIFIED** (implemented and tested in this repo), **PARTIAL**, *
 | Executed vs not-executed path | **VERIFIED** | Four-state comparison (observed / instrumented but not run / not instrumented / unknown). |
 | SQL/database mapping | **PARTIAL** | Data-access functions appear as spans; no driver-level SQL capture. |
 | Language adapters / DAP | **MISSING / ARCH** | Only Node and browser. No adapter interface yet; DAP not investigated. |
-| Test discovery and execution | **MISSING** | Nothing runs tests. |
-| Fix generation, regression tests, before/after verification | **MISSING** | Not started. This is the largest gap against the vision. |
+| Test discovery and execution | **PARTIAL** | `npm test` from package.json only (detect, run, timeout, cancel, redacted output, before/after counts). No per-test discovery, no other runners. `investigate.test.mjs`. |
+| Fix generation, before/after verification | **VERIFIED** (scoped) | AI proposal (consent-gated) or hand-written edits; preview, confirm, backup, atomic apply, rollback, auto-rollback on regression, before/after test comparison; UI + CLI + HTTP. Not done: generating a regression test. |
 | Autonomous multi-step investigation, reports | **MISSING** | Not started. A report export of one trace + answer is not built either. |
 | Trace replay | **PARTIAL** | Stored traces can be reopened and fed to the model read-only; no replay timeline, no success-vs-failure comparison. |
 | Secret detection and masking | **VERIFIED** for index, prompts, traces, answers | Pattern-based; effectiveness not measured. |
 | Header/cookie masking | **PARTIAL** | Headers and bodies are never captured at all (safer than masking); no allow-listed capture. |
-| Explicit consent before sending code/traces to an AI provider | **MISSING** | Code and runtime evidence go to the configured provider without a per-session consent gate or a per-provider data-sharing setting. Should come before launch. |
-| Export and deletion controls | **PARTIAL** | Clear traces exists; no export, no delete-everything command. |
+| Explicit consent before sending code/traces to an AI provider | **VERIFIED** | Per provider+host, scopes once/session/project, preview of the redacted request, immediate revocation, local providers exempt. Covers questions and fix proposals. |
+| Export and deletion controls | **VERIFIED** | `explain data` inventory, `data delete <kind|all> --yes`, redacted markdown report export (CLI + HTTP). |
 | Provider abstraction, graceful provider failure | **VERIFIED** | Anthropic, OpenAI, Gemini, OpenAI-compatible; classified errors; gate degrades to sanitized/evidence-only. |
 | Evidence labels and blocked invalid citations | **VERIFIED** | Gate removes invalid citations, unsupported runtime claims, absence claims. |
 | Investigation workspace | **PARTIAL** | Explain, Traces (tree, waterfall, detail, source), Status. Missing: project explorer, dependency graph, API timeline view, variable inspector, root-cause report, test results, investigation object tying them together. |
@@ -37,3 +37,6 @@ Status words: **VERIFIED** (implemented and tested in this repo), **PARTIAL**, *
 4. Test discovery/execution and before/after trace comparison (the verification loop).
 5. Hidden-bug demonstration repo, run with and without a key, and accuracy measurements.
 Second release: adapter interface, DAP spike, driver-level SQL. Third: autonomous multi-step investigation.
+
+## Status at 0.5.0-rc.0
+See CHANGELOG.md. Still missing: Linux/macOS binaries and CI runs, static data-flow, DAP/other-language recording, driver-level SQL, autonomous multi-step investigation, regression-test generation, independent security review.

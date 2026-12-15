@@ -121,3 +121,7 @@ Unit 270 pass / 0 fail / 1 skipped. Browser suites all pass (widget 7, devmode 8
 
 ## Next exact action
 Commit. Then Phase 4 (a Rust slice with measured parity), 9 remaining views, 10 skills evaluation (documented), 11 security review (documented + tests), 12 benchmarks, 13 packaging, 14 final acceptance. (Phase 8 (unified harness: runtime evidence into answers, citation gate, controlled language), Phase 4 (Rust indexing), 9 remaining views, 10-14 (Rust indexing, JS/TS first, parity tests against the JS indexer), or Phase 2b workspace UI. Order: 4 first, because 2b's panels need real data.
+
+## Release candidate 0.5.0-rc.0 (2026-12-15)
+Added `src/investigate/{suspects,fix,verify,data,propose}.js`, server routes (`investigate/*`, `fix/*`, `tests/detect`, `data`, `data/delete`), CLI (`investigate`, `fix`, `verify`, `data`), the Likely cause / fix / verify panel in Traces, consent card reuse for fix proposals. Redaction gaps fixed (cookie in code, empty-user DSN, Slack webhook). Fixed a false-pass trap: a test run started inside another `node --test` inherits NODE_TEST_CONTEXT and reports success without running; it is now removed from the child environment.
+README, CHANGELOG.md, SECURITY.md written; version 0.5.0-rc.0 (package.json and lock edited by hand; `npm version` not run). Nothing pushed or published.

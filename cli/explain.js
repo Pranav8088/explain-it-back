@@ -23,6 +23,7 @@ import { loadEnvFiles, runProviderOnboarding } from '../src/provider.js';
 import { QUIZ_RULES, parseQuizCommand, quizStart, quizTurn } from '../src/quiz.js';
 import { buildGraph } from './graph.js';
 import { cmdKnowledge, cmdKnowledgeBuild, cmdKnowledgeWatch } from './commands.js';
+import { cmdData, cmdFix, cmdInvestigate, cmdVerify } from './investigate.js';
 import { DEFAULT_INDEX, assertCliConsent, cmdAsk, cmdBugs, cmdConsent, cmdDoctor, cmdIndex, cmdInit, cmdOverview, cmdServe, cmdTrace, setCliSendOnce } from './commands.js';
 
 const HELP = `Get started (in your repo):
@@ -45,6 +46,11 @@ Understand a whole codebase:
       --sample <0..1>  --server <url> (http://127.0.0.1:4500)  --exclude <dirs>  --propagate <hosts>
   explain consent [status|grant|revoke]   allow or stop sending your code to the AI provider (nothing is sent without it;
                                 the provider on this machine, e.g. Ollama, needs none).  --yes-send allows ONE command.
+  explain investigate [trace]   rank the likely cause of a failure from a recording (no AI needed). --report for markdown
+  explain fix propose --trace <id>      an AI proposes a fix (asks for consent first); or --edits <file.json> for your own
+  explain fix show|apply|rollback <id>  see the diff; apply it (--yes); undo it
+  explain verify <fix-id> --yes         run your tests, apply the fix, run them again; rolls back if it made things worse
+  explain data [delete <what> --yes]    what is stored in .explain, and delete it
   explain ask "<question>"      e.g. "how does checkout work?"   --lens what|how|why|design|improve|flow
   explain overview              architecture, key design decisions, where to start, risks
 
@@ -234,6 +240,13 @@ async function main() {
       watch: { type: 'boolean' },
       fresh: { type: 'boolean' },
       answer: { type: 'string' },
+      yes: { type: 'boolean' },
+      force: { type: 'boolean' },
+      keep: { type: 'boolean' },
+      edits: { type: 'string' },
+      trace: { type: 'string' },
+      report: { type: 'boolean' },
+      problem: { type: 'string' },
     },
   });
   // `explain --graph src/app.ts`: the "value" is the file to explain, not a graph.json.
@@ -275,6 +288,10 @@ async function main() {
     process.exitCode = code;
     return;
   }
+  if (cmd === 'investigate') return console.log(cmdInvestigate({ id: arg, indexPath: values.index, report: values.report }));
+  if (cmd === 'fix') return console.log(await cmdFix({ sub: arg || 'list', id: positionals[2], indexPath: values.index, edits: values.edits, trace: values.trace, problem: values.problem || values.question, yes: values.yes, force: values.force }));
+  if (cmd === 'verify') return console.log(await cmdVerify({ id: arg, indexPath: values.index, yes: values.yes, keep: values.keep }));
+  if (cmd === 'data') return console.log(cmdData({ sub: arg || 'status', what: positionals[2], indexPath: values.index, yes: values.yes, out: values.out }));
   if (cmd === 'ask') return console.log(await cmdAsk({ question: positionals.slice(1).join(' ') || values.question, indexPath: values.index, lens: values.lens, dryRun: values['dry-run'], knowledge: !values['no-knowledge'], fresh: !!values.fresh }));
   if (cmd === 'init') {
     cmdInit({ dir: arg || '.', graphify: values['no-graphify'] ? false : undefined, port: intOption(values, 'port', { min: 0, max: 65535 }) });

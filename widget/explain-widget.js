@@ -244,6 +244,8 @@ class ExplainWidget extends HTMLElement {
               <details id="trace-coverage" hidden></details>
             </section>
             <section class="tv-right" aria-label="Selected step">
+              <div id="invest" hidden></div>
+              <div id="invest-consent"></div>
               <div id="span-detail"></div>
               <div id="span-source"></div>
             </section>
@@ -1210,10 +1212,11 @@ class ExplainWidget extends HTMLElement {
   // ---------- consent: what leaves this machine ----------
   #consentCancel = null;
   /** Shows what would be sent to the AI provider and waits for an explicit choice. Resolves {ticket?} or null (cancelled). Sends nothing itself. */
-  async #requestConsent(route, payload, signal) {
+  async approveSend(path, payload, signal, container) { return this.#requestConsent(path, payload, signal, { container, previewPath: path }); }
+  async #requestConsent(route, payload, signal, via = {}) {
     this.#consentCancel?.(null);
     const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = text; return n; };
-    const log = this.$('log');
+    const log = via.container || this.$('log');
     const card = el('section', 'consent');
     card.setAttribute('role', 'alertdialog');
     card.setAttribute('aria-label', 'Approve sending to the AI provider');
@@ -1222,7 +1225,7 @@ class ExplainWidget extends HTMLElement {
     log.scrollTop = log.scrollHeight;
     let preview;
     try {
-      const res = await fetch(`${this.server}/consent/preview`, { method: 'POST', headers: this.#headers(), signal, body: JSON.stringify({ ...payload, target: route === 'overview' ? 'overview' : undefined }) });
+      const res = await fetch(`${this.server}/${via.previewPath || 'consent/preview'}`, { method: 'POST', headers: this.#headers(), signal, body: JSON.stringify(via.previewPath ? { ...payload, preview: true } : { ...payload, target: route === 'overview' ? 'overview' : undefined }) });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
       preview = data.preview;

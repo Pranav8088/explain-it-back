@@ -1,7 +1,7 @@
 {
   "name": "explain-it-back",
-  "version": "0.4.0",
-  "description": "Open-source on-screen assistant that explains how your app works: click anything to trace it from UI to handler, API, backend and database, and learn what, how, why, the design decisions and how to improve it. Any language. Developer-only. Quiz mode, bring your own AI (incl. local models).",
+  "version": "0.5.0-rc.0",
+  "description": "Understand, debug and verify a codebase: index it, record what actually runs, rank the likely cause of a failure, and (with your own AI key) propose a fix you approve and verify with your tests. Works without an AI key. Nothing leaves your machine without your consent.",
   "type": "module",
   "license": "MIT",
   "bin": {
@@ -28,7 +28,7 @@
     "engine:build": "cargo build --release --locked --manifest-path engine/Cargo.toml",
     "engine:package": "node scripts/package-engine.mjs",
     "engine:test": "cargo test --locked --manifest-path engine/Cargo.toml",
-    "test:e2e": "node test/e2e/widget.e2e.mjs && node test/e2e/devmode.e2e.mjs && node test/e2e/knowledge.e2e.mjs && node test/e2e/runtime.e2e.mjs && node test/e2e/phase2.e2e.mjs && node test/e2e/composer.e2e.mjs && node test/e2e/usability.e2e.mjs && node test/e2e/workspace.e2e.mjs && node test/e2e/consent.e2e.mjs",
+    "test:e2e": "node test/e2e/widget.e2e.mjs && node test/e2e/devmode.e2e.mjs && node test/e2e/knowledge.e2e.mjs && node test/e2e/runtime.e2e.mjs && node test/e2e/phase2.e2e.mjs && node test/e2e/composer.e2e.mjs && node test/e2e/usability.e2e.mjs && node test/e2e/workspace.e2e.mjs && node test/e2e/consent.e2e.mjs && node test/e2e/investigate.e2e.mjs",
     "eval": "node test/eval/knowledge.eval.mjs",
     "demo": "node demo/shop/run.mjs",
     "demo:page-only": "node test/e2e/serve.mjs",
@@ -48,14 +48,13 @@
     "docs/",
     "README.md",
     "LICENSE",
+    "CHANGELOG.md",
+    "SECURITY.md",
     "CONTRIBUTING.md"
   ],
   "keywords": [
     "ai",
     "code-explanation",
-    "onboarding",
-    "chatbot",
-    "widget",
     "developer-tools",
     "code-review",
     "bug-finding",
@@ -65,6 +64,9 @@
     "llm",
     "claude",
     "openai",
-    "ollama"
+    "ollama",
+    "debugging",
+    "tracing",
+    "root-cause"
   ]
 }

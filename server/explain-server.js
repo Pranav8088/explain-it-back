@@ -20,6 +20,11 @@ import { engineStatus } from '../src/engine/index.js';
 import { defaultTracePath, openTraceStore } from '../src/trace/open.js';
 import { createHarness } from '../src/harness/index.js';
 import { isTraceId } from '../src/trace/ids.js';
+import { rankSuspects } from '../src/investigate/suspects.js';
+import { createFixStore, parseFixProposal } from '../src/investigate/fix.js';
+import { detectTestCommand, verifyFix } from '../src/investigate/verify.js';
+import { buildReport, dataInventory, deleteData } from '../src/investigate/data.js';
+import { PROPOSE_SYSTEM, buildProposalMessages } from '../src/investigate/propose.js';
 import { MAX_FILE_BYTES, SECRET_FILES, contentHash, skipPath } from '../src/indexer/build.js';
 import { configProblemKind, llmFromEnv, llmProblem, providerReadiness, recoveryHintFor } from '../src/provider.js';
 
@@ -54,7 +59,7 @@ const INGEST_PER_MINUTE = 1200;
 // Oversized bodies are read and discarded up to this size so the client gets a clean 413; beyond it, cut off.
 const MAX_DRAIN = 8_000_000;
 const MAX_TRACKED_CLIENTS = 10_000;
-const ROUTE_METHODS = { config: ['GET', 'HEAD'], ask: ['POST'], overview: ['POST'], feedback: ['POST'], knowledge: ['POST'], observe: ['POST'], screen: ['POST'], 'trace/ingest': ['POST'], 'trace/list': ['GET'], 'trace/get': ['GET'], 'trace/coverage': ['GET'], 'trace/clear': ['POST'], source: ['GET'], consent: ['GET'], 'consent/preview': ['POST'], 'consent/grant': ['POST'], 'consent/revoke': ['POST'] };
+const ROUTE_METHODS = { config: ['GET', 'HEAD'], ask: ['POST'], overview: ['POST'], feedback: ['POST'], knowledge: ['POST'], observe: ['POST'], screen: ['POST'], 'trace/ingest': ['POST'], 'trace/list': ['GET'], 'trace/get': ['GET'], 'trace/coverage': ['GET'], 'trace/clear': ['POST'], source: ['GET'], consent: ['GET'], 'consent/preview': ['POST'], 'consent/grant': ['POST'], 'consent/revoke': ['POST'], 'investigate/suspects': ['GET'], 'investigate/report': ['GET'], 'fix/list': ['GET'], 'fix/propose': ['POST'], 'fix/apply': ['POST'], 'fix/rollback': ['POST'], 'fix/verify': ['POST'], 'tests/detect': ['GET'], data: ['GET'], 'data/delete': ['POST'] };
 // Developer-only routes that read or write the knowledge graph and need no AI provider.
 const KNOWLEDGE_ROUTES = new Set(['feedback', 'knowledge', 'observe', 'screen']);
 // Lenses answered by the knowledge engine when there is one. Quiz and bug hunting keep their own context.
@@ -472,6 +477,71 @@ export function createExplainHandler(o = {}) {
           send(res, 200, { trace: t }, corsHeaders);
         } else if (route === 'trace/coverage') send(res, 200, { files: traces.coverage() }, corsHeaders);
         else send(res, 200, traces.clear(), corsHeaders);
+        return true;
+      }
+
+      if (route.startsWith('investigate/') || route.startsWith('fix/') || route.startsWith('tests/') || route === 'data' || route === 'data/delete') {
+        // Reads recordings and source, and (fix/apply, fix/verify) writes project files and runs project tests: developer access only.
+        if (!checkDev(req, key)) { send(res, 403, { error: devRefusal() }, corsHeaders); return true; }
+        if (!repoRoot) throw httpError(503, 'This server does not know the repository root, so it cannot investigate or change files.');
+        if (ingestLimiter.hit(key) > INGEST_PER_MINUTE) { send(res, 429, { error: 'Too many requests in a minute.' }, corsHeaders); return true; }
+        const q = new URL(req.url, 'http://x').searchParams;
+        const fixes = createFixStore(repoRoot);
+        const needTrace = (id) => {
+          if (!isTraceId(id)) throw httpError(400, 'A valid trace id is required.');
+          const t = traces.get(id);
+          if (!t) throw httpError(404, 'No such trace (it may have been evicted; the store is bounded).');
+          return t;
+        };
+        if (route === 'investigate/suspects') { send(res, 200, rankSuspects(needTrace(String(q.get('id') || ''))), corsHeaders); return true; }
+        if (route === 'investigate/report') {
+          const t = needTrace(String(q.get('id') || ''));
+          const fx = q.get('fix') ? fixes.get(String(q.get('fix'))) : undefined;
+          send(res, 200, { markdown: buildReport({ trace: t, analysis: rankSuspects(t), fix: fx }) }, corsHeaders);
+          return true;
+        }
+        if (route === 'fix/list') { send(res, 200, { fixes: fixes.list() }, corsHeaders); return true; }
+        if (route === 'tests/detect') { send(res, 200, { command: detectTestCommand(repoRoot) }, corsHeaders); return true; }
+        if (route === 'data') { send(res, 200, dataInventory(repoRoot), corsHeaders); return true; }
+        const b = await readBody(req);
+        if (route === 'data/delete') { send(res, 200, deleteData(repoRoot, String(b.what || ''), { confirm: b.confirm }), corsHeaders); return true; }
+        if (route === 'fix/apply') { send(res, 200, { fix: fixes.apply(String(b.id || ''), { confirm: b.confirm }) }, corsHeaders); return true; }
+        if (route === 'fix/rollback') { send(res, 200, { fix: fixes.rollback(String(b.id || ''), { force: b.force === true }) }, corsHeaders); return true; }
+        if (route === 'fix/verify') {
+          const ctrl = new AbortController();
+          res.once('close', () => { if (!res.writableEnded) ctrl.abort(); });
+          const r = await verifyFix({ root: repoRoot, store: fixes, id: String(b.id || ''), confirm: b.confirm, signal: ctrl.signal, timeoutMs: Math.min(Math.max(Number(b.timeoutMs) || 120_000, 1000), 600_000), keepOnRegression: false });
+          const { before, after, ...rest } = r;
+          send(res, 200, { ...rest, before: { ok: before.ok, exitCode: before.exitCode, counts: before.counts, durationMs: before.durationMs, output: before.output }, after: after && { ok: after.ok, exitCode: after.exitCode, counts: after.counts, durationMs: after.durationMs, output: after.output } }, corsHeaders);
+          return true;
+        }
+        // fix/propose: the only step here that sends anything to a model, so it needs a model and consent like a question.
+        if (!askFn) throw httpError(503, 'Proposing a fix needs an AI provider. Without one you can still read the ranked suspects and edit the code yourself; a fix you write can be previewed, applied and verified here.');
+        ctx.ticket = typeof b.consentTicket === 'string' ? b.consentTicket.slice(0, 64) : undefined;
+        ctx.preview = b.preview === true;
+        let analysis = null;
+        const windows = [];
+        const want = [];
+        if (b.traceId !== undefined) {
+          const t = needTrace(b.traceId);
+          analysis = rankSuspects(t);
+          for (const s of analysis.suspects.filter((x) => x.file).slice(0, 3)) want.push({ file: s.file, line: s.line || 1 });
+        }
+        for (const f of (Array.isArray(b.files) ? b.files : []).slice(0, 3)) if (f && typeof f.file === 'string') want.push({ file: f.file, line: Number(f.line) || 1 });
+        if (!want.length) throw httpError(400, 'Name a recorded trace (traceId) or the files to look at (files: [{file, line}]).');
+        const ixNow = getIndex();
+        const done = new Set();
+        for (const w of want) {
+          if (done.has(w.file)) continue; done.add(w.file);
+          const sp = new URLSearchParams({ file: w.file, line: String(w.line), context: '30' });
+          const src = readSource(repoRoot, ixNow, sp);
+          windows.push({ file: src.file, startLine: src.startLine, text: src.lines.map((l) => l.text).join('\n') });
+        }
+        const out = await callModel({ system: PROPOSE_SYSTEM, messages: buildProposalMessages({ problem: str(b.problem, 2000), analysis, windows }), maxTokens: 2500 });
+        let parsed;
+        try { parsed = parseFixProposal(out); } catch (e) { throw httpError(422, e.message); }
+        if (!parsed.edits.length) { send(res, 200, { fix: null, rationale: redact(String(parsed.rationale)).slice(0, 2000), note: 'The model did not propose a change. Nothing was changed.' }, corsHeaders); return true; }
+        try { send(res, 200, { fix: fixes.propose({ ...parsed, source: 'ai', traceId: isTraceId(b.traceId) ? b.traceId : undefined }) }, corsHeaders); } catch (e) { throw httpError(e.status || 422, `The proposed fix was rejected: ${e.message}`); }
         return true;
       }
       if (perMinute && requests.hit(key) > perMinute) { send(res, 429, { error: 'Too many questions in a minute. Wait a moment and try again.' }, corsHeaders); return true; }

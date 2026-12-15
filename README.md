@@ -1,12 +1,44 @@
 # explain-it-back
 
-**An open-source assistant that explains how your app actually works, right on the screen.**
+**Understand, debug and verify a codebase. Install it, open your project, index it, investigate, fix, verify.**
 
-AI now writes much of the code we ship. It works, but often nobody on the team can say *how* it works, *why* it was built that way, or what breaks if it changes. Freshers can't catch up, and senior developers spend their days answering "where is this handled?".
+Explain It Back reads your repository, records what your app actually does when it runs, and shows the real path: **button → handler → API → route → service → database**, with `file:line` evidence for every claim. When something fails, it ranks the likely cause from the recording. With your own AI key it can also explain code, review AI-written code, and propose a fix that **you** approve and that is **verified by your own tests**.
 
-explain-it-back is a chat bubble, like the support widgets companies already use, but it reads your codebase. Click any button on screen and it shows the real path: **button → event handler → API call → backend route → service → database**. It explains **what** the code does, **how** each step works, **why** it is built that way (from comments, commits and design docs, never invented), the **design and engineering decisions**, and **how to make it better**. Then it can quiz you (**"explain it back"**) so the understanding sticks.
+It works **without an AI key and offline**: indexing, call and route maps, recorded execution traces, source inspection, the likely-cause ranking, and applying and verifying a fix you wrote yourself. AI adds explanations and proposed fixes. Nothing is sent to an AI provider until you approve it.
 
-Works with **any language**: JavaScript/TypeScript, Python, Go, Java, Kotlin, C#, Ruby, PHP, Rust, C/C++, Swift, Dart, Elixir and more, in any mix.
+> Status: release candidate (`0.5.0-rc.0`). Install with `npm install --save-dev explain-it-back@next`.
+
+Every result says how it is known: **observed** (it ran and was recorded), **inferred** (a judgement from what was observed), or **unverified** (nothing has checked it yet).
+
+## The workflow
+
+| Step | What you do | Needs AI? |
+|---|---|---|
+| Install | `npm install --save-dev explain-it-back@next` | no |
+| Open project | `npx explain-it-back init` (indexes, creates a developer token) | no |
+| Index | `npx explain index` | no |
+| Investigate | `npx explain trace -- node server.js`, use the app, open **Traces** | no |
+| Understand | the **Likely cause** panel, the call tree, the source inspector; **Explain** to ask questions | questions: yes |
+| Fix | **Propose a fix (AI)**, or write one: `explain fix propose --edits fix.json` | proposal: yes |
+| Verify | **Apply and run tests** / `explain verify <fix-id> --yes` | no |
+
+Works with **any language** for indexing and explanation (JavaScript/TypeScript, Python, Go, Java, Kotlin, C#, Ruby, PHP, Rust and more). Execution recording is Node.js and the browser today.
+
+## Investigate, fix, verify
+
+```bash
+explain investigate              # ranked suspects from the latest failing recording; no AI, no network
+explain investigate --report     # the same as a redacted markdown report
+explain fix propose --trace <id> # an AI proposes exact text replacements (asks for consent first)
+explain fix show <id>            # the diff
+explain verify <id> --yes        # run your tests, apply the fix, run them again
+explain fix rollback <id>        # put the original files back
+```
+
+- **Likely cause** is *inferred* from observed steps: the innermost failed step and its recorded throw site rank first; callers that only passed the failure on rank low. If nothing failed, a step that dominates the time is listed as a performance suspect, not a bug. Each row opens the real source line.
+- A **fix is only a proposal**. It is checked against your real files (the text to replace must exist exactly once; secret files, lock files, paths outside the project and text that looks like a secret are refused), shown as a diff, and written only after you confirm. The original is saved first, files are written atomically, and **rollback** restores them (it refuses if you edited the file since).
+- **Verify** runs your `npm test` before the fix and after it. "Fixed" is only reported when tests failed before and pass after. If a fix makes passing tests fail, it is rolled back automatically. If the tests passed both times the tool says they do not show the fix mattered. A timeout or a cancel kills the whole test process tree and reports the result as unknown.
+- The test command is `npm test` from your `package.json`. It is never taken from a request. Running it runs your project's code, so it needs developer access and an explicit confirmation.
 
 ## One developer workspace
 
@@ -159,7 +191,7 @@ How it works, and what it does not do:
 - **No values by default.** `basic` records names, places, timing and errors. `detailed` adds the *shape* of arguments and results (types, lengths, key names). `values` is an explicit opt-in that also records scalar values, with secrets, tokens, emails and long numbers replaced.
 - The browser's trace id travels in a standard `traceparent` header, only to the same origin. The server only believes an incoming trace id from this machine; a request from anywhere else, or through a proxy, gets a fresh trace.
 - **Supported:** Node.js (and its `http`, `https`, `fetch`), JavaScript. **Not yet:** TypeScript source, JSX, other languages, database drivers (database work shows as the data-access functions), `unhandledRejection`. In the browser, only synchronous nesting has a real call-stack parent; work after an `await` is attached to the click by timing and marked.
-- Recorded traces are kept in memory (bounded, newest kept). Serving your own frontend JavaScript instrumented is not automatic yet: today only the demo does it (`npm run demo:traced`); the browser recorder still records the click, its requests and errors for any app.
+- Recorded traces are kept in `.explain/traces.db` next to the index (bounded; see [Your data](#your-data)). Serving your own frontend JavaScript instrumented is not automatic yet: today only the demo does it (`npm run demo:traced`); the browser recorder still records the click, its requests and errors for any app.
 
 ## How answers are checked
 
@@ -233,6 +265,13 @@ Copy-paste files so coding agents leave a short **why note** with every change:
 
 Decision records (`docs/adr/0001-*.md`) and good commit messages are the best fuel for the **Why** lens.
 
+## Privacy, consent and your data
+
+- **Nothing is sent to an AI provider until you approve it.** Having a key set, installing the package or opening a project is not consent. The first question (or fix proposal) shows exactly what would be sent, already redacted, with the provider and host, and waits. Scopes: this question only, until the server stops, or this project until you revoke it (Status tab, or `explain consent revoke`). Revoking takes effect on the next model call. A model on this machine (`OPENAI_BASE_URL=http://localhost:...`, Ollama) needs no consent because the data does not leave. From the CLI: `explain consent grant`, or `--yes-send` for one command, `--dry-run` to see the request.
+- **Secrets are masked before storage, logs, exports and model requests**: private keys, connection-string passwords (including `redis://:pw@host`), bearer/basic tokens, JWTs, cookies and `Set-Cookie`, authorization headers, cloud and API keys, webhook URLs, and values assigned to names like `password`. It is pattern-based; an unusual format can slip through. Traces never record request or response bodies, headers or typed values.
+- **Your data** lives in `<project>/.explain/` only, and is git-ignored: the code index, the knowledge graph, `traces.db` (recorded function names, files, lines, timings, request paths), consent choices, fix proposals and the backups that make rollback possible. `explain data` lists what is there and how big it is; `explain data delete <traces|knowledge|index|consent|fixes|all> --yes` removes it (deleting `fixes` removes rollback). Traces are bounded by age and count (`EXPLAIN_TRACE_RETENTION_DAYS`, `EXPLAIN_TRACE_MAX_TRACES`, `EXPLAIN_TRACE_MAX_SPANS`).
+- The local server answers only this computer (or a developer token) and only reads files the index lists. See [SECURITY.md](SECURITY.md). This is not a security certification.
+
 ## Upgrading from 0.4
 
 User mode was removed: this is a developer-only tool. `explain index --no-source`, `--help-docs` and `"helpDocs"` in `explain.config.json` no longer exist, and indexes always include source (secrets redacted). Run `explain index` once to rebuild an index in the new format (`explain doctor` warns when it is older). The server's `/config` answers `{access, unlocked}` instead of `{modes, devUnlocked}`, and `/ask` ignores a `mode` field.
@@ -266,6 +305,8 @@ npm run test:e2e    # Playwright: real Chromium against both demos (first time: 
 - [x] One-command setup (`init`) and health check (`doctor`)
 - [x] Bug hunting: changes, branches, files, features; CI gate
 - [x] graphify (tree-sitter) knowledge graph integration
+- [x] Likely-cause ranking, fix proposals, apply/rollback and before/after verification (0.5)
+- [x] AI consent before any code or trace leaves the machine (0.5)
 - [ ] Let the model pull more code on demand (search/read tools) for very large repos
 - [ ] Open `file:line` sources directly in VS Code / JetBrains
 - [ ] VS Code extension

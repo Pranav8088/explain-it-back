@@ -16,11 +16,13 @@ export const REDACTED = '[REDACTED]';
 const PEM = /-----BEGIN ((?:[A-Z0-9]{1,20} ){0,4})PRIVATE KEY( BLOCK)?-----([\s\S]*?)(-----END \1PRIVATE KEY\2-----|$)/g;
 
 // Credentials inside connection strings: scheme://user:password@host
-const DSN = /\b([a-z][a-z0-9+.-]{1,20}:\/\/)([^\s:@/'"`<>]{1,128}):([^\s@/'"`<>]{1,256})@/gi;
+const DSN = /\b([a-z][a-z0-9+.-]{1,20}:\/\/)([^\s:@/'"`<>]{0,128}):([^\s@/'"`<>]{1,256})@/gi;
 const JWT = /\beyJ[A-Za-z0-9_-]{8,2000}\.eyJ[A-Za-z0-9_-]{8,4000}\.[A-Za-z0-9_-]{8,2000}/g;
 const AUTH_HEADER = /\b(Bearer|Basic|Token)([ \t]{1,4})([A-Za-z0-9\-._~+/]{16,2000}=*)/g;
 // HTTP headers that carry credentials, whatever their value looks like (a short session id is still a credential).
 const COOKIE_HEADER = /\b((?:Set-)?Cookie)([ \t]{0,4}:[ \t]{0,4})([^\r\n]{1,4000})/gi;
+// A cookie held in code or JSON: headers["cookie"] = "sid=...", {"set-cookie": "..."}.
+const COOKIE_KV = /(\b(?:set-)?cookie["']?\]?[ \t]{0,10}(?:=>|:=|[:=])[ \t]{0,10})(["'`])([^"'`\r\n]{3,4000})\2/gi;
 const CRED_HEADER = /\b(Authorization|Proxy-Authorization|X-Api-Key|X-Auth-Token|X-Access-Token|X-Csrf-Token|X-Xsrf-Token)([ \t]{0,4}:[ \t]{0,4})([^\r\n]{3,1000})/gi;
 const AZURE = /\b(AccountKey|SharedAccessKey|AccessKey)=([A-Za-z0-9+/]{20,200}={0,2})/g;
 const URL_SIGNATURE = /([?&](?:sig|signature|X-Amz-Signature|token|access_token|api_key|apikey|key)=)([A-Za-z0-9%+/=._-]{16,1000})/gi;
@@ -38,6 +40,7 @@ const PREFIXED = [
   /\bnpm_[A-Za-z0-9]{36}\b/g, // npm
   /\bpypi-[A-Za-z0-9_-]{50,300}/g, // PyPI
   /\bhf_[A-Za-z0-9]{30,100}\b/g, // Hugging Face
+  /\bhttps:\/\/hooks\.slack\.com\/services\/[A-Za-z0-9]+\/[A-Za-z0-9]+\/[A-Za-z0-9]{8,}/g, // Slack incoming webhooks
   /\bSG\.[A-Za-z0-9_-]{16,100}\.[A-Za-z0-9_-]{16,100}/g, // SendGrid
 ];
 
@@ -104,6 +107,7 @@ export function redactSecrets(text) {
   out = out.replace(DSN, (m, scheme, user, pass) => (pass === REDACTED ? m : hit(`${scheme}${user}:${REDACTED}@`)));
   out = out.replace(JWT, () => hit(REDACTED));
   out = out.replace(COOKIE_HEADER, (m, name, sep, value) => (value.includes(REDACTED) && !/=[^\s;=]{1,}/.test(value.replace(/=\[REDACTED\]/g, '')) ? m : hit(`${name}${sep}${value.replace(/(^|;\s*)([^=;\s]{1,100})=([^;]*)/g, (mm, lead, k, v) => (v === REDACTED ? mm : `${lead}${k}=${REDACTED}`))}`)));
+  out = out.replace(COOKIE_KV, (m, lead, q, value) => (value === REDACTED || /\$\{|\{\{/.test(value) ? m : hit(`${lead}${q}${REDACTED}${q}`)));
   out = out.replace(CRED_HEADER, (m, name, sep, value) => (value.trim() === REDACTED || /^(Bearer|Basic|Token)\s+\[REDACTED\]$/.test(value.trim()) || /\$\{|\{\{|<%|^[A-Za-z_$][\w.$]*\(.*\)[;,]?$/.test(value.trim()) ? m : hit(`${name}${sep}${REDACTED}`)));
   out = out.replace(AUTH_HEADER, (m, kind, space) => hit(`${kind}${space}${REDACTED}`));
   out = out.replace(AZURE, (m, key) => hit(`${key}=${REDACTED}`));
