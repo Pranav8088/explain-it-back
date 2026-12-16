@@ -22,7 +22,7 @@ fn invalid(msg: impl Into<String>) -> ErrorBody {
 }
 
 /// A file name that must never be read, whatever the caller asks (the caller filters too; this is the second lock).
-fn is_secret_name(rel: &str) -> bool {
+pub(crate) fn is_secret_name(rel: &str) -> bool {
     let name = rel.rsplit(['/', '\\']).next().unwrap_or(rel).to_ascii_lowercase();
     name.starts_with(".env")
         || [".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".crt", ".cer"].iter().any(|e| name.ends_with(e))
@@ -30,7 +30,7 @@ fn is_secret_name(rel: &str) -> bool {
         || name.contains("credentials") || name == ".npmrc" || name == ".netrc" || name == ".pypirc"
 }
 
-fn resolve_inside(root: &Path, rel: &str) -> Result<PathBuf, String> {
+pub(crate) fn resolve_inside(root: &Path, rel: &str) -> Result<PathBuf, String> {
     if rel.is_empty() || rel.contains('\0') || Path::new(rel).is_absolute() || rel.starts_with('/') || rel.starts_with('\\') {
         return Err("not a relative path".into());
     }

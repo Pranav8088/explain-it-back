@@ -1,0 +1,9 @@
+[package]
+name = "eib-runtime"
+description = "Runtime trace analysis (per-method timings, critical path, anomalies, diffs) for the explain-it-back engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde_json.workspace = true

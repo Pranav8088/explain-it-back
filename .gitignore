@@ -18,3 +18,24 @@ coverage/
 *.db-shm
 .DS_Store
 Thumbs.db
+
+# editor, agent and scratch folders
+.vscode/
+.idea/
+.cursor/
+.tmp/
+tmp/
+*.tmp
+test-results/
+playwright-report/
+
+# local state and leftovers from tests and tools
+.tmp-*
+*.corrupt-*
+.explain-*
+test/eval/out/
+test/eval/results/
+*.tsbuildinfo
+*.swp
+*.orig
+*.rej

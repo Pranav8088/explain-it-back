@@ -21,7 +21,11 @@ import { formatSignals, scanSignals } from '../src/signals.js';
 import { KnowledgeEngine, contextProfile, hasKnowledge, openKnowledge } from '../src/knowledge/index.js';
 import { engineStatus, getEngineClient, stopEngine } from '../src/engine/index.js';
 import { LEVELS } from '../src/trace/redact.js';
-import { openTraceStore } from '../src/trace/open.js';
+import { defaultTracePath, openTraceStore } from '../src/trace/open.js';
+import { DEFAULT_SECONDS, MAX_SECONDS, dataflowFor, parseWatchSpec, watchProcess } from '../src/investigate/debug-session.js';
+import { parseRoute } from '../src/engine/plan.js';
+import { buildDebugEvidence, explainDebugPrompt } from '../src/investigate/debug-report.js';
+import { runGate, renderNotes } from '../src/harness/index.js';
 import { createConsentStore, disclosure, providerIdentity } from '../src/consent.js';
 import { withoutProviderSecrets } from '../src/safe-env.js';
 import { createHarness } from '../src/harness/index.js';
@@ -75,7 +79,7 @@ export function cmdIndex({ dir = '.', out, maxFiles = 5000, graphify = 'auto', g
     log(`Read ${index.stats.files} files in ${secs}s`);
     if (merged.includes('ignored the graphify graph')) log(merged.trim());
   }
-  if (index.stats.skipped) log(`  ${index.stats.skipped} file${index.stats.skipped === 1 ? '' : 's'} skipped (${summarizeSkipped(index.skipped)}), so the assistant cannot see ${index.stats.skipped === 1 ? 'it' : 'them'}`);
+  if (index.stats.skipped) log(`  ${index.stats.skipped} file${index.stats.skipped === 1 ? '' : 's'} skipped (${summarizeSkipped(index.skipped)}), so mikiwame cannot see ${index.stats.skipped === 1 ? 'it' : 'them'}`);
   return { index, outPath };
 }
 
@@ -204,7 +208,7 @@ export async function cmdOverview({ indexPath, dryRun, model }) {
 
 const LOOPBACK_HOSTS = ['127.0.0.1', 'localhost', '::1'];
 
-/** Standalone server: the assistant API + widget, and optionally a static folder (your built frontend). */
+/** Standalone server: the mikiwame API + widget, and optionally a static folder (your built frontend). */
 export function cmdServe({ indexPath, port = 4500, host = '127.0.0.1', dev, devToken, cors, staticDir, log = console.log, verbose = false }) {
   // The token `mikiwame init` saved next to the index, unless one was given.
   const tokenFile = join(dirname(resolve(indexPath)), 'dev-token');
@@ -222,7 +226,7 @@ export function cmdServe({ indexPath, port = 4500, host = '127.0.0.1', dev, devT
   }
   const server = http.createServer(async (req, res) => {
     if (await handler(req, res)) return;
-    if (!serveStatic) return res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' }).end('Not found. The assistant API is under /explain.');
+    if (!serveStatic) return res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' }).end('Not found. The mikiwame API is under /explain.');
     await serveStatic(req, res);
   });
   server.on('close', () => handler.close()); // flush and release the trace database
@@ -629,7 +633,7 @@ export async function cmdDoctor({ dir = '.', indexPath, ping = false, log = cons
       const list = [...stale.changed, ...stale.missing.map((p) => `${p} (deleted)`)];
       warn(`${list.length} indexed file${list.length === 1 ? ' has' : 's have'} changed since indexing, so line numbers in answers may be off: ${list.slice(0, 5).join(', ')}${list.length > 5 ? ', …' : ''}`, 'run: mikiwame index');
     }
-    if (index.stats.skipped) warn(`${index.stats.skipped} file${index.stats.skipped === 1 ? ' was' : 's were'} found but not indexed (${summarizeSkipped(index.skipped)})`, 'the assistant cannot see them; see "skipped" in the index');
+    if (index.stats.skipped) warn(`${index.stats.skipped} file${index.stats.skipped === 1 ? ' was' : 's were'} found but not indexed (${summarizeSkipped(index.skipped)})`, 'mikiwame cannot see them; see "skipped" in the index');
     if (index.stats.notIndexed) warn(`${index.stats.notIndexed} files were left out by --max-files`, 'raise --max-files to index them');
     if ((index.version || 1) < INDEX_VERSION) warn('Index was built by an older version of mikiwame', 'run: mikiwame index');
     if (index.graph) ok(`graphify graph merged: ${index.graph.stats.added} extra symbols, ${index.graph.stats.calls} extra calls, ${index.graph.communities.length} modules`);
@@ -823,4 +827,70 @@ export async function cmdTrace({ command, level = 'basic', sample, server = 'htt
     child.on('error', (e) => reject(new Error(`Could not start "${command[0]}": ${e.message}`)));
     child.on('exit', (code, signal) => resolve(code ?? (signal ? 1 : 0)));
   });
+}
+
+/** `mikiwame debug --attach <port> [--watch file:line,...] [--seconds N] [--ask]`: pulls its own options out of argv (`--watch` takes a value here). */
+export function parseDebugArgs(argv) {
+  const out = { attach: undefined, watch: undefined, route: undefined, seconds: undefined, ask: false, rest: [] };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    const val = (name) => { const eq = a.startsWith(`${name}=`); const v = eq ? a.slice(name.length + 1) : argv[++i]; if (v === undefined || (!eq && v.startsWith('--'))) throw new Error(`${name} needs a value.`); return v; };
+    if (a === '--attach' || a.startsWith('--attach=')) { const v = val('--attach'); const n = Number(v); if (!/^\d+$/.test(v) || n < 1 || n > 65535) throw new Error('--attach needs the inspector port (1 to 65535), e.g. a process started with node --inspect=9229.'); out.attach = n; }
+    else if (a === '--watch' || a.startsWith('--watch=')) out.watch = val('--watch');
+    else if (a === '--route' || a.startsWith('--route=')) { out.route = val('--route'); parseRoute(out.route); }
+    else if (a === '--seconds' || a.startsWith('--seconds=')) { const v = val('--seconds'); const n = Number(v); if (!Number.isFinite(n) || n < 0.1 || n > MAX_SECONDS) throw new Error(`--seconds must be between 0.1 and ${MAX_SECONDS}.`); out.seconds = n; }
+    else if (a === '--ask') out.ask = true;
+    else out.rest.push(a);
+  }
+  if (out.attach === undefined) throw new Error('Usage: mikiwame debug --attach <port> [--route "POST /api/login"] [--watch file:line[,file:line]] [--seconds N] [--ask]\nWithout --watch, the points are planned from the code of the route (or taken from the newest failing recording). Start your app with `node --inspect=<port> server.js` first. Nothing is paused and nothing in your code changes.');
+  return out;
+}
+
+/** The project index and root a route plan needs; absent when there is no index (the plan then says so). */
+function planContext(indexPath) {
+  try { const index = loadIndex(indexPath); return { index, root: process.cwd(), paths: index.files.map((f) => f.path) }; } catch { return {}; }
+}
+
+const compact = (v) => { const j = JSON.stringify(v); return j && j.length > 120 ? `${j.slice(0, 117)}...` : j; };
+
+/** Watch a running Node process, print hits live, then the data-flow summary; with `ask`, a layered AI explanation (consent applies). */
+export async function cmdDebug({ attach, watch, route, seconds = DEFAULT_SECONDS, ask: wantAsk = false, indexPath = DEFAULT_INDEX, client, store, askFn, log = console.log, signal } = {}) {
+  const ownStore = !store;
+  store ||= openTraceStore({ path: defaultTracePath(indexPath) });
+  try {
+    client ||= getEngineClient();
+    if (!client) throw new Error(`The engine is not available (${engineStatus().reason || 'not installed'}), so a process cannot be watched. Run: mikiwame doctor`);
+    let llm = null;
+    if (wantAsk && !askFn) { // check the provider and consent BEFORE watching: nothing should be collected for a question that cannot be asked
+      llm = llmFromEnv();
+      if (!llm || (!llm.apiKey && !llm.baseUrl)) throw new Error('--ask needs an AI provider: set ANTHROPIC_API_KEY, OPENAI_API_KEY or OPENAI_BASE_URL. Without --ask the summary needs no AI.');
+      if (llmProblem(llm)) throw new Error(llmProblem(llm));
+      assertCliConsent(llm, { dir: dirname(resolve(indexPath)) });
+    }
+    log(`Watching 127.0.0.1:${attach} for ${seconds} s (nothing is paused; shapes only, no values).`);
+    const r = await watchProcess({
+      client, store, port: attach, points: parseWatchSpec(watch), route, ...(route ? planContext(indexPath) : {}), durationMs: Math.round(seconds * 1000), signal,
+      onHit: (h) => log(`  ${h.fn || '(anonymous)'} ${h.file}:${h.line}  ${Object.entries(h.captures || {}).map(([k, v]) => `${k}: ${compact(v)}`).join('  ')}`),
+    });
+    if (r.pointsSource === 'plan') log(`Planned from the code (${r.plan.via}): ${r.plan.points.map((p) => `${p.name} ${p.file}:${p.line} [${(p.capture || []).join(', ') || 'no variables'}] ${p.reason}`).join('; ')}`);
+    for (const n of r.planNotes || []) log(`Note: ${n}`);
+    log(`${r.hits} hit(s)${r.dropped ? `, ${r.dropped} dropped (too fast)` : ''}${r.unresolved.length ? `, could not place: ${r.unresolved.map((u) => `${u.file}:${u.line}`).join(', ')}` : ''}.`);
+    if (!r.hits) return { ...r, dataflow: null };
+    const df = await dataflowFor(r.spans, { client });
+    const first = df.dataflow?.first || df.dataflow?.divergences?.[0];
+    log(first
+      ? `First divergence: ${first.path} in ${first.key}: ${compact(first.before)} -> ${compact(first.after)}${first.reason ? ` (${first.reason})` : ''}.`
+      : df.dataflow ? 'No divergence found in the watched data.' : 'The data-flow analysis is not available in this build; the hits above are still recorded.');
+    log(`Recorded as trace ${r.traceId}.`);
+    if (!wantAsk) return { ...r, dataflow: df.dataflow };
+    const evidence = buildDebugEvidence({ spans: r.spans, dataflow: df.dataflow });
+    const prompt = explainDebugPrompt({ evidence });
+    const system = 'You explain what went wrong in a running program from runtime evidence. Use only the evidence given.';
+    const messages = [{ role: 'user', content: prompt }];
+    const call = askFn || ((a) => ask({ ...llm, ...redactPrompt(a), maxTokens: 1800 }));
+    const first1 = await call({ system, messages, maxTokens: 1800 });
+    const g = await runGate({ text: first1, askFn: call, system, messages, maxTokens: 1800, runtime: evidence, evidenceText: evidence.context });
+    log(`\n${redact(g.text)}${renderNotes(g.gate)}`);
+    return { ...r, dataflow: df.dataflow, answer: g.text };
+  } finally { if (ownStore) store.close?.(); }
 }

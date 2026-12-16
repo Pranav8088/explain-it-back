@@ -1,4 +1,4 @@
-// Runs the demo shop with the mikiwame assistant: `npm run demo`, then open http://localhost:4173
+// Runs the demo shop with mikiwame: `npm run demo`, then open http://localhost:4173
 // Needs ANTHROPIC_API_KEY, OPENAI_API_KEY or OPENAI_BASE_URL for AI answers (navigation, Screen map, and Record click work without).
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -50,7 +50,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const detected = detectProviders();
   const readiness = providerReadiness(detected.llm, { problem: detected.problem, liveCheck: onboarding.check || null });
   const { url, index, engine } = await startDemo({ liveCheck: onboarding.check || null });
-  console.log(`\nDemo shop with the assistant: ${url}  (indexed ${index.stats.files} files, ${index.stats.symbols} symbols${engine ? `; knowledge graph: ${engine.code.counts().entities} entities` : ''})`);
+  console.log(`\nDemo shop with mikiwame: ${url}  (indexed ${index.stats.files} files, ${index.stats.symbols} symbols${engine ? `; knowledge graph: ${engine.code.counts().entities} entities` : ''})`);
   if (readiness.status === 'ready') {
     console.log(`AI provider: READY (${readiness.providerName || readiness.provider} / ${readiness.model})`);
   } else if (readiness.configured) {

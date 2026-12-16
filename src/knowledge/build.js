@@ -15,6 +15,8 @@ import { findGraph } from '../indexer/graphify.js';
 import { classify, extractFacts } from './facts.js';
 import { importGraphify } from './graphify.js';
 import { createResolver } from './resolve.js';
+import { csharpPaths, csharpTypeHints } from '../engine/csharp.js';
+import { engineResolver, extractViaEngine, finishFacts, knowledgeEngine } from './engine-facts.js';
 import { transactionAsync } from './sqlite.js';
 import { quantize } from './embed.js';
 import { sha } from './util.js';
@@ -108,8 +110,9 @@ function describe(code, e) {
  * @param {boolean} [o.full]    treat every file as changed
  * @param {string|null|false} [o.graph]  Graphify graph.json: path, null = auto-detect, false = never
  * @param {object} [o.hooks]   test hooks: afterFile(i), beforeCommit()
+ * @param {object|null} [o.engine]  Rust engine client for fact extraction and resolution; undefined = the shared one when it can, null = JavaScript only
  */
-export async function buildKnowledge({ code, root, embedder = null, full = false, maxFiles = 200_000, graph = null, git = true, log = () => {}, hooks = {} }) {
+export async function buildKnowledge({ code, root, embedder = null, full = false, maxFiles = 200_000, graph = null, git = true, log = () => {}, hooks = {}, engine }) {
   const t0 = Date.now();
   root = resolvePath(root);
   const abandoned = code.abandonUnfinished();
@@ -130,6 +133,10 @@ export async function buildKnowledge({ code, root, embedder = null, full = false
         code.publish(gen, { ...code.counts(), ...stats, ms: Date.now() - t0, noChanges: true });
         return;
       }
+      // Rust engine: syntax-tree facts for JS/TS/TSX/C# files (the JavaScript extractor stays the reference and the fallback).
+      const kg = await knowledgeEngine({ client: engine });
+      const rust = await extractViaEngine({ client: kg.client, root, paths: work, maxBytes: MAX_FILE_BYTES, log });
+      stats.via = { extract: !kg.client ? 'js' : rust.facts.size ? (rust.facts.size === work.length ? 'rust' : 'mixed') : 'js', resolve: 'js', ...(kg.reason || rust.reason ? { fallbackReason: kg.reason || rust.reason } : {}) };
       const removedIds = new Set();
       const names = new Set();
       const routeSig = (rows) => rows.filter((r) => r.kind === 'route').map((r) => r.id).sort().join('|');
@@ -149,7 +156,7 @@ export async function buildKnowledge({ code, root, embedder = null, full = false
         code.removeFileFacts(path);
         let raw;
         try { raw = readFileSync(join(root, path), 'utf8'); } catch { code.removeFile(path); continue; }
-        const facts = extractFacts(path, raw);
+        const facts = rust.facts.has(path) ? finishFacts(rust.facts.get(path), raw) : extractFacts(path, raw);
         if (!facts) { code.removeFile(path); continue; }
         code.insertFacts(facts, gen);
         const v = s.current.get(path);
@@ -203,11 +210,27 @@ export async function buildKnowledge({ code, root, embedder = null, full = false
         return changedOrigins;
       };
       // Imports first: call resolution depends on what each file imports.
+      // C#: the Rust engine reads declared types and DI registrations, so `_tokenService.GenerateToken()` reaches its real implementation.
+      const allPaths = [...s.current.keys()];
+      const typeHints = kg.client ? null : await csharpTypeHints({ root, paths: allPaths, log });
+      if (typeHints) stats.typeResolvedCalls = typeHints.edges;
+      // With the engine one round trip answers a batch; if it fails the same rows go through the JavaScript resolver.
+      const resolverFor = async (rows, withTypes) => {
+        if (kg.client && rows.length) {
+          try {
+            const r = await engineResolver({ client: kg.client, code, rows, root, csharpPaths: withTypes ? csharpPaths(allPaths) : [] });
+            stats.via.resolve = 'rust';
+            if (withTypes && r.typeResolved) stats.typeResolvedCalls = r.typeResolved;
+            return r;
+          } catch (e) { stats.via.fallbackReason = `resolve: ${e?.message || e}`; log(`engine resolution failed (${e?.message || e}); resolving in JavaScript`); }
+        }
+        return createResolver(code.catalog(), { typeHints: typeHints || (kg.client ? await csharpTypeHints({ root, paths: allPaths, log }) : null) });
+      };
       const importRows = [...todo.values()].filter((r) => r.type === 'IMPORTS');
-      const importChanged = apply(createResolver(code.catalog()), importRows);
+      const importChanged = apply(await resolverFor(importRows, false), importRows);
       if (!full) for (const f of importChanged) add(code.refsOfFile(f).filter((r) => r.type !== 'IMPORTS'));
       const rest = [...todo.values()].filter((r) => r.type !== 'IMPORTS');
-      apply(createResolver(code.catalog()), rest);
+      apply(await resolverFor(rest, true), rest);
       stats.reresolved = todo.size;
 
       // ---------- Graphify ----------

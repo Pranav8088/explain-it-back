@@ -1,4 +1,4 @@
-// "How does login work?" as a real investigation, in real Chromium, on a real sample app (demo/login).
+// "How does login work?" as a real investigation, in real Chromium, on a real sample app (test/fixtures/login-app).
 //   backend  : a real Node process started WITH execution recording (middleware, controller, service, repository spans)
 //   frontend : the page's JavaScript is served instrumented; the widget records the click and its requests
 //   model    : a local OpenAI-compatible server that streams its answer and RECORDS exactly what it was sent
@@ -13,7 +13,7 @@ import { pathToFileURL } from 'node:url';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
 const repo = join(import.meta.dirname, '../..');
-const app = join(repo, 'demo', 'login');
+const app = join(repo, 'test', 'fixtures', 'login-app');
 const freePort = () => new Promise((ok) => { const s = net.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => ok(p)); }); });
 
 // ---- the fake model: streams a layered answer built ONLY from the evidence it was sent, and records every prompt ----

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // explain — understand a codebase, a file, or terminal output, using your own AI key.
 //   mikiwame index                         build the code index for this repo (any language)
-//   mikiwame serve                         run the assistant for the on-screen widget
+//   mikiwame serve                         run the local server for the on-screen widget
 //   mikiwame ask "how does login work?"    ask about the whole repo
 //   mikiwame overview                      architecture, design decisions, risks
 //   explain src/app.ts                    explain a file (plus the files it imports)
@@ -25,7 +25,7 @@ import { buildGraph } from './graph.js';
 import { cmdKnowledge, cmdKnowledgeBuild, cmdKnowledgeWatch } from './commands.js';
 import { cmdStart } from './start.js';
 import { cmdData, cmdFix, cmdInvestigate, cmdVerify } from './investigate.js';
-import { DEFAULT_INDEX, assertCliConsent, cmdAsk, cmdBugs, cmdConsent, cmdDoctor, cmdIndex, cmdInit, cmdOverview, cmdServe, cmdTrace, setCliSendOnce } from './commands.js';
+import { DEFAULT_INDEX, assertCliConsent, cmdDebug, parseDebugArgs, cmdAsk, cmdBugs, cmdConsent, cmdDoctor, cmdIndex, cmdInit, cmdOverview, cmdServe, cmdTrace, setCliSendOnce } from './commands.js';
 
 const FULL_HELP = `Quickest start (in your project):
   npm install --save-dev mikiwame
@@ -45,7 +45,7 @@ Understand a whole codebase:
       --graphify    also build a graphify tree-sitter graph first (pip install graphifyy) and merge it
                     (an existing .graphify/graph.json or graphify-out/graph.json is used automatically;
                      --no-graphify to ignore it, --graph <path> to use a specific one)
-  mikiwame serve                 run the assistant the <explain-widget> talks to
+  mikiwame serve                 run the local server the <explain-widget> talks to
       --index <path>  --port <n> (4500)  --host <h> (127.0.0.1)  --static <dir> (also serve your frontend)
       --dev open|token|off      access (default: open on localhost, else token if set, else off)
       --dev-token <secret>      or EXPLAIN_DEV_TOKEN; developers enter it in the widget
@@ -55,6 +55,11 @@ Understand a whole codebase:
       --sample <0..1>  --server <url> (http://127.0.0.1:4500)  --exclude <dirs>  --propagate <hosts>
   mikiwame consent [status|grant|revoke]   allow or stop sending your code to the AI provider (nothing is sent without it;
                                 the provider on this machine, e.g. Ollama, needs none).  --yes-send allows ONE command.
+  mikiwame debug --attach <port> [--route "POST /api/login"] [--watch file:line,...] [--seconds N] [--ask]
+                                 watch a running (node --inspect) app without pausing it. --route plans where to watch
+                                 from the code of that route (no recording needed); --watch names points yourself and wins.
+                                 Live data shapes, the first place
+                                 the data went wrong; --ask also asks the AI for a layered explanation (consent applies)
   mikiwame investigate [trace]   rank the likely cause of a failure from a recording (no AI needed). --report for markdown
   mikiwame fix propose --trace <id>      an AI proposes a fix (asks for consent first); or --edits <file.json> for your own
   mikiwame fix show|apply|rollback <id>  see the diff; apply it (--yes); undo it
@@ -211,7 +216,9 @@ Usage:  npx mikiwame <command>
 Get started:
   npx mikiwame start                 open your running app with the mikiwame chat icon on it
   npx mikiwame start --app 5173      your app runs on another port (default 3000)
-  npx mikiwame start -- npm run dev  start your app too
+  npx mikiwame start -- npm run dev  start your app too; a failed request is then debugged for you on its next retry
+                                     (--no-debug turns that off, --fail-on 400 includes client errors,
+                                      --inspect-port <n> attaches to an app already running with --inspect)
 
 Commands:
   start         index your code, ask for an AI key once, add the chat icon to your app
@@ -219,6 +226,7 @@ Commands:
   ask "..."     ask a question about the code, e.g. ask "how does login work?"
   bugs          find bugs in your current changes
   overview      the architecture, key decisions and risks
+  debug         watch a running app (node --inspect) and find where its data went wrong
   investigate   rank the likely cause of a failure from a recorded run (no AI needed)
   fix, verify   review a fix, apply it, and check it with your tests
   provider      add or change your AI key
@@ -232,8 +240,11 @@ async function main() {
   const verbose = process.argv.includes('--verbose') || process.env.MIKIWAME_VERBOSE === '1';
   if (verbose && envFiles.keysFrom.length) console.error(`Note: using ${envFiles.keysFrom.join(', ')} from this folder's .env. If you did not put it there, stop and check the file.`);
   if (verbose && envFiles.ignored.length) console.error(`Note: ignored ${envFiles.ignored.join(', ')} in .env (a project file may not change endpoints, programs or tokens; set those in your own environment).`);
+  // `debug` has its own `--watch file:line` (index uses --watch as a switch), so its options are taken out first.
+  let dbg = null; let rawArgs = process.argv.slice(2);
+  if (rawArgs[0] === 'debug' && !rawArgs.includes('--help') && !rawArgs.includes('-h')) { dbg = parseDebugArgs(rawArgs.slice(1)); rawArgs = ['debug', ...dbg.rest]; }
   const { values, positionals } = parseArgs({
-    args: normalizeGraphFlag(process.argv.slice(2)),
+    args: normalizeGraphFlag(rawArgs),
     allowPositionals: true,
     options: {
       question: { type: 'string', short: 'q' },
@@ -286,6 +297,8 @@ async function main() {
       trace: { type: 'string' },
       report: { type: 'boolean' },
       problem: { type: 'string' },
+      'no-debug': { type: 'boolean' },
+      'inspect-port': { type: 'string' },
     },
   });
   // `explain --graph src/app.ts`: the "value" is the file to explain, not a graph.json.
@@ -331,10 +344,12 @@ async function main() {
   if (cmd === 'start') {
     const split = process.argv.indexOf('--');
     const run = split >= 0 ? process.argv.slice(split + 1).join(' ') : undefined;
-    await cmdStart({ app: values.app, port: intOption(values, 'port', { min: 0, max: 65535 }), run });
+    if (values['fail-on'] && !['500', '400'].includes(values['fail-on'])) throw new Error('--fail-on must be 500 (server errors, the default) or 400 (client errors too) for start.');
+    await cmdStart({ app: values.app, port: intOption(values, 'port', { min: 0, max: 65535 }), run, debug: !values['no-debug'], inspectPort: values['inspect-port'] === undefined ? undefined : intOption(values, 'inspect-port', { min: 1, max: 65535 }), failOn: Number(values['fail-on'] || 500) });
     return;
   }
   if (cmd === 'help') return console.log(SHORT_HELP);
+  if (cmd === 'debug' && dbg) { const c = new AbortController(); process.once('SIGINT', () => c.abort()); await cmdDebug({ ...dbg, indexPath: values.index, signal: c.signal }); return; }
   if (cmd === 'investigate') return console.log(cmdInvestigate({ id: arg, indexPath: values.index, report: values.report }));
   if (cmd === 'fix') return console.log(await cmdFix({ sub: arg || 'list', id: positionals[2], indexPath: values.index, edits: values.edits, trace: values.trace, problem: values.problem || values.question, yes: values.yes, force: values.force }));
   if (cmd === 'verify') return console.log(await cmdVerify({ id: arg, indexPath: values.index, yes: values.yes, keep: values.keep }));

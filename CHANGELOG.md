@@ -10,7 +10,10 @@
 - **Streaming answers.** Answers appear as they are written (OpenAI-compatible and Anthropic providers). Errors are specific ("cannot reach the assistant server", "the connection dropped while the answer was being written") instead of a bare "Failed to fetch".
 - **Click investigation.** The record button now traces a click and shows an investigation card: the real flow (click, frontend function, request, backend route, middleware, controller, service, database, response, what the page did next), a request timeline, and each request expandable to its URL, headers, body, response, duration and source locations. Every step says how it is known: Observed, Code says (static analysis, not proof it ran) or Not observed. Passwords, tokens, cookies, keys and personal data are redacted in the browser and again on the server before anything is stored.
 - **Layered AI answers.** One answer that starts in plain English and goes deeper (simple explanation, how it works, technical details, why it is built this way), with each claim labelled `[runtime]`, `[code]` or `[inferred]`. Any step of the card can be asked about, and follow-ups keep the recorded interaction as context.
-- `npm run demo:login`: a small sample sign-in app (middleware, controller, service, repository) for trying the above.
+- A small sample sign-in app (middleware, controller, service, repository) at `test/fixtures/login-app/`, used only by the e2e test of the click investigation. It is a test fixture and not shipped.
+
+### Changed
+- Package contents: only `docs/architecture/knowledge-engine.md` is published from `docs/`; internal audit notes stay in the repository.
 
 ## 0.5.0-rc.0 (release candidate)
 

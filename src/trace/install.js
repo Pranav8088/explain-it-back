@@ -9,6 +9,7 @@ import { instrument } from './instrument.js';
 import { captureProcessErrors, createLogpoints, instrumentClients, instrumentServers, nodeContext } from './node.js';
 import { createRecorder } from './recorder.js';
 import { httpSink } from './sink.js';
+import { acceptControl } from '../investigate/runtime-ai.js';
 
 /**
  * @param {object} o
@@ -21,11 +22,14 @@ import { httpSink } from './sink.js';
  * @param {string[]} [o.exclude]       project-relative folders to leave alone
  * @param {string[]} [o.propagateHosts] hosts (besides this machine) that may receive the trace id
  * @param {boolean} [o.sourceHooks=true] instrument project source as it loads (false: HTTP-level spans only)
+ * @param {boolean} [o.adaptive=true]  let the explain server ask for closer OBSERVATION of suspect functions (a capture level up to `detailed`,
+ *                                     at most 5 logpoints that read variable shapes and never pause). Never changes behaviour. false: off.
  */
-export function installTracing({ ignorePaths, root = process.cwd(), level = 'basic', sampleRate = 1, sinkUrl, token, sink, exclude = [], propagateHosts = [], bufferSize, flushIntervalMs, sourceHooks = true } = {}) {
+export function installTracing({ ignorePaths, root = process.cwd(), level = 'basic', sampleRate = 1, sinkUrl, token, sink, exclude = [], propagateHosts = [], bufferSize, flushIntervalMs, sourceHooks = true, adaptive = true } = {}) {
   if (globalThis.__eib) throw new Error('mikiwame tracing is already installed in this process');
   const context = nodeContext();
-  const recorder = createRecorder({ source: 'node', context, level, sampleRate, pid: process.pid, bufferSize, flushIntervalMs, sink: sink || (sinkUrl ? httpSink(sinkUrl, { token }) : undefined) });
+  let applyHint = () => {};
+  const recorder = createRecorder({ source: 'node', context, level, sampleRate, pid: process.pid, bufferSize, flushIntervalMs, sink: sink || (sinkUrl ? httpSink(sinkUrl, { token, ...(adaptive ? { onControl: (h) => applyHint(h) } : {}) }) : undefined) });
   const undo = [];
   globalThis.__eib = recorder;
   undo.push(() => { delete globalThis.__eib; });
@@ -57,12 +61,26 @@ export function installTracing({ ignorePaths, root = process.cwd(), level = 'bas
   process.on('beforeExit', onBeforeExit);
   undo.push(() => process.off('beforeExit', onBeforeExit));
   const logpoints = createLogpoints({ recorder });
+  // The server's hint, re-checked here (this process never trusts it), applied quietly: nothing is printed or shown.
+  const tried = new Set();
+  applyHint = (hint) => {
+    const ok = acceptControl(hint, { activeLogpoints: logpoints.list().length });
+    if (!ok) return;
+    if (ok.level && LEVEL_ORDER.indexOf(ok.level) > LEVEL_ORDER.indexOf(recorder.level) && recorder.level !== 'off') recorder.setLevel(ok.level); // only ever raised
+    for (const lp of ok.logpoints) {
+      const k = `${lp.file}:${lp.line}`;
+      if (tried.has(k)) continue;
+      tried.add(k);
+      logpoints.set(lp).catch(() => { /* the file may not be loaded yet or the line may not hold code: observation is best effort */ });
+    }
+  };
   return {
     recorder, logpoints, context,
     async uninstall() { await logpoints.close(); await recorder.close(); for (const f of undo.reverse()) f(); },
   };
 }
 
+const LEVEL_ORDER = ['off', 'basic', 'detailed', 'values'];
 const num = (v, d) => { const n = Number(v); return Number.isFinite(n) ? n : d; };
 const list = (v) => String(v || '').split(',').map((s) => s.trim()).filter(Boolean);
 
@@ -79,5 +97,6 @@ export function installFromEnv(env = process.env) {
     propagateHosts: list(env.EXPLAIN_TRACE_PROPAGATE),
     ...(env.EXPLAIN_TRACE_IGNORE !== undefined ? { ignorePaths: list(env.EXPLAIN_TRACE_IGNORE) } : {}),
     bufferSize: num(env.EXPLAIN_TRACE_BUFFER, undefined),
+    adaptive: env.EXPLAIN_TRACE_ADAPTIVE !== 'off',
   });
 }

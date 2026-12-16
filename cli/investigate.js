@@ -8,6 +8,7 @@ import { defaultTracePath, openTraceStore } from '../src/trace/open.js';
 import { rankSuspects } from '../src/investigate/suspects.js';
 import { createFixStore, parseFixProposal, readWindow } from '../src/investigate/fix.js';
 import { detectTestCommand, runTests, verifyFix } from '../src/investigate/verify.js';
+import { buildCase } from '../src/investigate/case.js';
 import { buildReport, dataInventory, deleteData } from '../src/investigate/data.js';
 import { PROPOSE_SYSTEM, buildProposalMessages } from '../src/investigate/propose.js';
 import { llmFromEnv, llmProblem } from '../server/explain-server.js';
@@ -36,8 +37,10 @@ export function cmdInvestigate({ id, indexPath, report }) {
     const t = traces.get(tid);
     if (!t) throw new Error(`No trace ${tid}.`);
     const a = rankSuspects(t);
-    if (report) return buildReport({ trace: t, analysis: a });
-    const out = [`Trace ${tid}: ${a.observed.spans} steps ran, ${a.observed.failedSpans} failed${a.observed.httpStatus != null ? `, HTTP ${a.observed.httpStatus}` : ''}. (observed)`, '', a.summary, ''];
+    const verdict = buildCase({ trace: t }).verdict;
+    const head = `Verdict (${verdict.confidence} confidence, ${verdict.label}): ${verdict.headline}`;
+    if (report) return redact(`${head}\n\n${buildReport({ trace: t, analysis: a })}`);
+    const out = [head, '', `Trace ${tid}: ${a.observed.spans} steps ran, ${a.observed.failedSpans} failed${a.observed.httpStatus != null ? `, HTTP ${a.observed.httpStatus}` : ''}. (observed)`, '', a.summary, ''];
     for (const s of a.suspects) out.push(`${s.rank}. ${s.name}${s.file ? `  ${s.file}${s.line ? `:${s.line}` : ''}` : ''}  [${s.role}]${s.stale ? '  (stale: file changed since recording)' : ''}`, ...s.reasons.map((r) => `     ${r}`));
     return redact(out.join('\n'));
   } finally { traces.close?.(); }

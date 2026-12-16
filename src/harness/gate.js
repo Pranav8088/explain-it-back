@@ -20,7 +20,7 @@ import { lintLanguage } from './language.js';
 const CLAIM = /\b(?:was|were|got|been)\s+(?:called|executed|run|invoked|returned|thrown|rejected|sent|received|logged|saved|inserted|updated|deleted)\b|\b(?:executed|invoked|returned|threw|throws? an? error (?:when|because) it ran|failed|timed out|responded|took\s+\d|ran|has run|did run|actually\s+(?:ran|called|returned|failed))\b/i;
 // A claim of ABSENCE ("was not executed") is a runtime claim too. It is checked against the four-state comparison, never waved through.
 const NEGATION = /\b(?:was|were|did|do|does|is|are)\s*(?:not|n't)\s+(?:executed|run|ran|called|invoked|reached|execute)\b|\b(?:never|not)\s+(?:executed|ran|called|invoked|reached)\b/i;
-const HEDGE = /\b(?:not observed|no runtime|was not recorded|were not recorded|cannot tell|can't tell|not instrumented|would|should|can|could|may|might|if |when the code|according to the code|the code (?:calls|returns)|unknown)\b/i;
+const HEDGE = /\b(?:suggested step|not observed|no runtime|was not recorded|were not recorded|cannot tell|can't tell|not instrumented|would|should|can|could|may|might|if |when the code|according to the code|the code (?:calls|returns)|unknown)\b/i;
 const BUILTINS = new Set('JSON Promise Math Object Array String Number Boolean Date Map Set Error console process window document fetch Headers Request Response URL Buffer require module exports setTimeout clearTimeout setInterval async await then catch finally push pop map filter reduce forEach includes join split slice splice trim replace test exec match keys values entries assign stringify parse resolve reject all race now toString length status json text body headers method path query params'.split(' '));
 
 const rawSentences = (text) => String(text).split(/(?<=[.!?])\s+(?=[A-Z`\[*\-\d])|\n+/).map((s) => s.trim()).filter(Boolean);
@@ -51,7 +51,8 @@ export function inspectAnswer({ text, citations, runtime, evidenceText = '' }) {
   for (const s of rawSentences(text)) {
     const cited = [...s.matchAll(/\[(R\d+)\]/g)].map((m) => m[1]);
     for (const r of cited) if (!refs.has(r)) violations.push({ type: 'unknown_runtime_ref', text: s, detail: `[${r}] is not in the runtime evidence` });
-    const known = cited.filter((r) => refs.has(r));
+    // A tool result that only shows what the code says (read_source, search_code, a plan) is citable but proves nothing ran.
+    const known = cited.filter((r) => refs.has(r) && refs.get(r).runtime !== false);
     if (NEGATION.test(s)) {
       for (const n of [...s.matchAll(/`([A-Za-z_$][\w$]*)(?:\(\))?`/g)].map((m) => m[1])) {
         const ran = runtime?.used && runtime.refs.some((r) => r.name === n || r.name === `${n}()`);

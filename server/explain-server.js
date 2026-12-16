@@ -9,19 +9,23 @@ import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { timingSafeEqual, createHash } from 'node:crypto';
 import { dirname, isAbsolute, join, posix, resolve as resolvePath, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ask, classifyLLMError } from '../src/llm.js';
+import { ask, askTurn, classifyLLMError, supportsTools } from '../src/llm.js';
 import { retrieveForDev, overviewContext } from '../src/retrieve.js';
 import { LENSES, devSystemPrompt, overviewSystemPrompt } from '../src/prompts.js';
 import { redact, redactPrompt, redactSecrets, registerSensitiveNames } from '../src/redact.js';
 import { ConsentRequired, createConsentStore, disclosure, providerIdentity, summarizePayload } from '../src/consent.js';
 import { checkCitations } from '../src/citations.js';
 import { KnowledgeEngine, contextProfile, hasKnowledge, openKnowledge } from '../src/knowledge/index.js';
-import { engineStatus } from '../src/engine/index.js';
+import { engineStatus, getEngineClient } from '../src/engine/index.js';
+import { dataflowFor, watchProcess } from '../src/investigate/debug-session.js';
 import { defaultTracePath, openTraceStore } from '../src/trace/open.js';
-import { createHarness } from '../src/harness/index.js';
+import { agentFromEnv, createHarness } from '../src/harness/index.js';
 import { isTraceId } from '../src/trace/ids.js';
 import { rankSuspects } from '../src/investigate/suspects.js';
 import { buildFlow } from '../src/investigate/flow.js';
+import { buildCase, caseToMarkdown } from '../src/investigate/case.js';
+import { controlForBatch } from '../src/investigate/runtime-ai.js';
+import { analyzeSpans, diffSpans } from '../src/engine/runtime.js';
 import { createFixStore, parseFixProposal } from '../src/investigate/fix.js';
 import { detectTestCommand, verifyFix } from '../src/investigate/verify.js';
 import { buildReport, dataInventory, deleteData } from '../src/investigate/data.js';
@@ -46,14 +50,24 @@ const STATIC = {
   'widget/runtime.js': 'widget/runtime.js',
   'widget/trace.js': 'widget/trace.js',
   'widget/workspace.js': 'widget/workspace.js',
+  'widget/debugger.js': 'widget/debugger.js',
   'widget/investigation.js': 'widget/investigation.js',
+  'widget/case.js': 'widget/case.js',
   'src/trace/recorder.js': 'src/trace/recorder.js',
   'src/trace/ids.js': 'src/trace/ids.js',
   'src/trace/ring.js': 'src/trace/ring.js',
   'src/trace/redact.js': 'src/trace/redact.js',
   'src/trace/net.js': 'src/trace/net.js',
   'widget/explain-widget.css': 'widget/explain-widget.css',
+  'widget/app/app.js': 'widget/app/app.js',
+  'widget/app/shell.js': 'widget/app/shell.js',
+  'widget/app/ai-panel.js': 'widget/app/ai-panel.js',
+  'widget/app/state.js': 'widget/app/state.js',
+  'widget/app/app.css': 'widget/app/app.css',
 };
+// The full-page dashboard (GET /explain/app): a static shell with no data in it; its script fetches every number.
+const appShell = (base) => '<!doctype html>\n<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="dark light"><title>mikiwame</title><link rel="stylesheet" href="' + base + '/widget/app/app.css"></head><body><div id="app"></div><script type="module" src="' + base + '/widget/app/app.js"></script></body></html>\n';
+const APP_CSP = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 const STATIC_TYPES = { '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8' };
 const MAX_BODY = 200_000;
 // A recorder batch (up to 500 spans) is bigger than a question.
@@ -62,7 +76,7 @@ const INGEST_PER_MINUTE = 1200;
 // Oversized bodies are read and discarded up to this size so the client gets a clean 413; beyond it, cut off.
 const MAX_DRAIN = 8_000_000;
 const MAX_TRACKED_CLIENTS = 10_000;
-const ROUTE_METHODS = { config: ['GET', 'HEAD'], ask: ['POST'], overview: ['POST'], feedback: ['POST'], knowledge: ['POST'], observe: ['POST'], screen: ['POST'], 'trace/ingest': ['POST'], 'trace/list': ['GET'], 'trace/get': ['GET'], 'trace/coverage': ['GET'], 'trace/clear': ['POST'], source: ['GET'], consent: ['GET'], 'consent/preview': ['POST'], 'consent/grant': ['POST'], 'consent/revoke': ['POST'], 'investigate/flow': ['GET'], 'investigate/suspects': ['GET'], 'investigate/report': ['GET'], 'fix/list': ['GET'], 'fix/propose': ['POST'], 'fix/apply': ['POST'], 'fix/rollback': ['POST'], 'fix/verify': ['POST'], 'tests/detect': ['GET'], data: ['GET'], 'data/delete': ['POST'] };
+const ROUTE_METHODS = { config: ['GET', 'HEAD'], app: ['GET', 'HEAD'], 'app/': ['GET', 'HEAD'], ask: ['POST'], overview: ['POST'], feedback: ['POST'], knowledge: ['POST'], observe: ['POST'], screen: ['POST'], 'trace/ingest': ['POST'], 'trace/list': ['GET'], 'trace/get': ['GET'], 'trace/coverage': ['GET'], 'trace/clear': ['POST'], source: ['GET'], consent: ['GET'], 'consent/preview': ['POST'], 'consent/grant': ['POST'], 'consent/revoke': ['POST'], 'investigate/flow': ['GET'], 'investigate/case': ['GET'], 'investigate/analyze': ['GET'], 'investigate/autopilot': ['GET'], 'investigate/autopilot/replay': ['POST'], 'investigate/watch': ['POST'], 'investigate/dataflow': ['GET'], 'investigate/suspects': ['GET'], 'investigate/report': ['GET'], 'fix/list': ['GET'], 'fix/propose': ['POST'], 'fix/apply': ['POST'], 'fix/rollback': ['POST'], 'fix/verify': ['POST'], 'tests/detect': ['GET'], data: ['GET'], 'data/delete': ['POST'] };
 // Developer-only routes that read or write the knowledge graph and need no AI provider.
 const KNOWLEDGE_ROUTES = new Set(['feedback', 'knowledge', 'observe', 'screen']);
 // Lenses answered by the knowledge engine when there is one. Quiz and bug hunting keep their own context.
@@ -329,7 +343,8 @@ export function createExplainHandler(o = {}) {
     warn: (m, e) => logError(m, e),
   });
   const ingestLimiter = createLimiter(maxClients, INGEST_PER_MINUTE);
-  const harness = createHarness({ traces, index: () => { try { return getIndex(); } catch { return null; } } });
+  // EXPLAIN_AGENT=tools|verdict|full switches on the bounded read-only tool loop and the structured verdict (default: off).
+  const harness = createHarness({ traces, index: () => { try { return getIndex(); } catch { return null; } }, root: () => repoRoot, agent: o.agent === undefined ? agentFromEnv() : o.agent });
   // Consent: nothing goes to an external AI provider until the developer has said yes to THAT provider.
   // A host that supplies its own askFn (a gateway, a test double) and no provider is in charge of its own destination, unless it asks for enforcement.
   const consent = o.consent === false ? null : (o.consent && typeof o.consent === 'object' ? o.consent : createConsentStore({ dir: o.indexPath ? dirname(resolvePath(o.indexPath)) : null }));
@@ -367,7 +382,7 @@ export function createExplainHandler(o = {}) {
   const modelCaller = (res, ctx = {}) => {
     const ctrl = new AbortController();
     res.once('close', () => { if (!res.writableEnded) ctrl.abort(); });
-    return async (args) => {
+    const model = async (args, turn = false) => {
       if (ctx.preview) {
         // Preview: capture what would be sent, after redaction, and send nothing.
         const n = redactSecrets(args.system).count + (args.messages || []).reduce((a, m) => a + redactSecrets(m?.content).count, 0);
@@ -377,14 +392,16 @@ export function createExplainHandler(o = {}) {
       if (enforceConsent) consent.authorize(identity, { ticket: ctx.ticket });
       try {
         ctx.onReset?.(); // a second call (a repair) starts the answer over
-        const result = await askFn({ ...redactPrompt(args), signal: ctrl.signal, ...(ctx.onDelta ? { onDelta: ctx.onDelta } : {}) });
+        const result = turn
+          ? await askTurn({ ...llm, ...args, signal: ctrl.signal }) // a tool-calling step; askTurn redacts the whole conversation itself
+          : await askFn({ ...redactPrompt(args), signal: ctrl.signal, ...(ctx.onDelta ? { onDelta: ctx.onDelta } : {}) });
         lastLiveCheck = { ok: true, status: 'ready' };
         return result;
       } catch (e) {
         if (ctrl.signal.aborted || e?.code === 'cancelled') throw Object.assign(httpError(499, 'The request was cancelled.'), { kind: 'cancelled', cause: e });
         const kind = classifyLLMError(e);
         const safeMsg = redact(String(e?.message || e));
-        if (kind !== 'cancelled') {
+        if (kind !== 'cancelled' && !(turn && kind === 'unsupported_format')) {
           lastLiveCheck = {
             ok: false,
             status: kind === 'network' || kind === 'timeout' || kind === 'server_error' || kind === 'rate_limit' ? 'unavailable' : 'error',
@@ -397,6 +414,9 @@ export function createExplainHandler(o = {}) {
         throw Object.assign(httpError(502, `The AI request failed: ${safeMsg}`), { kind, cause: e });
       }
     };
+    // The tool-calling step: the same consent check, redaction and error mapping, only for providers whose wire format has tools.
+    if (llm && !o.askFn && !aiProblem && supportsTools(llm)) model.turn = (args) => model(args, true);
+    return model;
   };
 
   const handle = async function handle(req, res) {
@@ -421,6 +441,11 @@ export function createExplainHandler(o = {}) {
       if (req.method === 'OPTIONS') { res.writeHead(204, { ...corsHeaders, allow: [...allowed, 'OPTIONS'].join(', ') }).end(); return true; }
       if (!allowed.includes(req.method)) { send(res, 405, { error: `Use ${allowed.join(' or ')} for this address.` }, { ...corsHeaders, allow: [...allowed, 'OPTIONS'].join(', ') }); return true; }
 
+      if (route === 'app' || route === 'app/') {
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'content-security-policy': APP_CSP, 'referrer-policy': 'no-referrer', ...corsHeaders });
+        res.end(req.method === 'HEAD' ? undefined : appShell(base));
+        return true;
+      }
       if (own(STATIC, route)) {
         const body = await readFile(join(PKG, STATIC[route]));
         res.writeHead(200, { 'content-type': STATIC_TYPES[STATIC[route].slice(STATIC[route].lastIndexOf('.'))] || 'text/plain; charset=utf-8', 'cache-control': 'no-cache', 'x-content-type-options': 'nosniff', ...corsHeaders });
@@ -479,7 +504,10 @@ export function createExplainHandler(o = {}) {
         if (route === 'trace/ingest') {
           if (ingestLimiter.hit(key) > INGEST_PER_MINUTE) { send(res, 429, { error: 'Too many trace batches in a minute.' }, corsHeaders); return true; }
           const body = await readBody(req, MAX_INGEST_BODY);
-          send(res, 200, traces.addBatch(body.events), corsHeaders);
+          const stored = traces.addBatch(body.events);
+          // The traced process may be asked to look closer at suspect functions: observation only (see runtime-ai.js).
+          let control = null; try { control = controlForBatch(traces, body.events); } catch { /* a hint is optional */ }
+          send(res, 200, control ? { ...stored, control } : stored, corsHeaders);
         } else if (route === 'trace/list') send(res, 200, { traces: traces.list({ limit: Number(q.get('limit')) || 50 }), stats: traces.stats() }, corsHeaders);
         else if (route === 'trace/get') {
           const t = traces.get(String(q.get('id') || ''));
@@ -500,6 +528,86 @@ export function createExplainHandler(o = {}) {
         if (!t) throw httpError(404, 'No such trace (it may have been evicted; the store is bounded).');
         let ix = null; try { ix = getIndex(); } catch { /* no index: observed evidence only */ }
         send(res, 200, { flow: buildFlow({ trace: t, index: ix }) }, corsHeaders);
+        return true;
+      }
+
+      // The case file: one verdict with its evidence, from deterministic analysis only (no AI).
+      if (route === 'investigate/case') {
+        if (!checkDev(req, key)) { send(res, 403, { error: devRefusal() }, corsHeaders); return true; }
+        if (ingestLimiter.hit(key) > INGEST_PER_MINUTE) { send(res, 429, { error: 'Too many requests in a minute.' }, corsHeaders); return true; }
+        const q = new URL(req.url, 'http://x').searchParams;
+        const get = (id) => {
+          if (!isTraceId(id)) throw httpError(400, 'A valid trace id is required.');
+          const t = traces.get(id);
+          if (!t) throw httpError(404, 'No such trace (it may have been evicted; the store is bounded).');
+          return t;
+        };
+        const t = get(String(q.get('id') || ''));
+        const base = q.get('base') ? get(String(q.get('base'))) : undefined;
+        let ix = null; try { ix = getIndex(); } catch { /* no index: observed evidence only */ }
+        const c = buildCase({ trace: t, base, index: ix });
+        send(res, 200, { case: c, markdown: caseToMarkdown(c) }, corsHeaders);
+        return true;
+      }
+
+      // The autopilot (`mikiwame start`): which failure it noticed, what it is watching, and the verdict. Local, no AI.
+      if (route === 'investigate/autopilot' || route === 'investigate/autopilot/replay') {
+        if (!checkDev(req, key)) { send(res, 403, { error: devRefusal() }, corsHeaders); return true; }
+        if (ingestLimiter.hit(key) > INGEST_PER_MINUTE) { send(res, 429, { error: 'Too many requests in a minute.' }, corsHeaders); return true; }
+        const ap = o.autopilot;
+        if (route === 'investigate/autopilot') { send(res, 200, ap ? ap.state() : { state: 'idle', enabled: false }, corsHeaders); return true; }
+        if (!ap) throw httpError(404, 'The autopilot is not running (start mikiwame with: mikiwame start -- <your command>).');
+        const r = await ap.replay();
+        if (!r.ok) throw httpError(409, r.reason);
+        send(res, 200, r, corsHeaders);
+        return true;
+      }
+
+      // Hot methods, critical path, anomalies, and optionally the change against another recording.
+      if (route === 'investigate/analyze') {
+        if (!checkDev(req, key)) { send(res, 403, { error: devRefusal() }, corsHeaders); return true; }
+        if (ingestLimiter.hit(key) > INGEST_PER_MINUTE) { send(res, 429, { error: 'Too many requests in a minute.' }, corsHeaders); return true; }
+        const q = new URL(req.url, 'http://x').searchParams;
+        const get = (id) => {
+          if (!isTraceId(id)) throw httpError(400, 'A valid trace id is required.');
+          const t = traces.get(id);
+          if (!t) throw httpError(404, 'No such trace (it may have been evicted; the store is bounded).');
+          return t;
+        };
+        const t = get(String(q.get('id') || ''));
+        const a = await analyzeSpans(t.spansFlat);
+        const out = { analysis: a.analysis, via: a.via };
+        if (q.get('base')) out.diff = (await diffSpans(get(String(q.get('base'))).spansFlat, t.spansFlat)).diff;
+        send(res, 200, out, corsHeaders);
+        return true;
+      }
+
+      // Watch a running Node process (--inspect, this computer only) with non-pausing tracepoints. Local work: no AI, no consent needed.
+      if (route === 'investigate/watch' || route === 'investigate/dataflow') {
+        if (!checkDev(req, key)) { send(res, 403, { error: devRefusal() }, corsHeaders); return true; }
+        if (ingestLimiter.hit(key) > INGEST_PER_MINUTE) { send(res, 429, { error: 'Too many requests in a minute.' }, corsHeaders); return true; }
+        const needTrace = (id) => {
+          if (!isTraceId(id)) throw httpError(400, 'A valid trace id is required.');
+          const t = traces.get(id);
+          if (!t) throw httpError(404, 'No such trace (it may have been evicted; the store is bounded).');
+          return t;
+        };
+        if (route === 'investigate/dataflow') {
+          const q = new URL(req.url, 'http://x').searchParams;
+          const t = needTrace(String(q.get('id') || ''));
+          const base = q.get('base') ? needTrace(String(q.get('base'))).spansFlat : undefined;
+          send(res, 200, await dataflowFor(t.spansFlat, { base, client: o.engineClient || getEngineClient() }), corsHeaders);
+          return true;
+        }
+        const b = await readBody(req);
+        const ctrl = new AbortController();
+        res.once('close', () => { if (!res.writableEnded) ctrl.abort(); });
+        let r;
+        try {
+          r = await watchProcess({ client: o.engineClient || getEngineClient(), store: traces, port: b.port, host: b.host, points: b.points, durationMs: b.durationMs, values: false, signal: ctrl.signal });
+        } catch (e) { throw httpError(e.status || 400, e.message); }
+        const df = r.traceId ? await dataflowFor(r.spans) : { dataflow: null, via: 'unavailable' };
+        send(res, 200, { traceId: r.traceId, hits: r.hits, dropped: r.dropped, unresolved: r.unresolved, dataflow: df.dataflow, first: df.dataflow?.first || null, via: df.via }, corsHeaders);
         return true;
       }
 
@@ -572,7 +680,7 @@ export function createExplainHandler(o = {}) {
       if (!askFn && !KNOWLEDGE_ROUTES.has(route)) {
         const kind = configProblemKind(llm, aiProblem);
         send(res, 503, {
-          error: aiProblem ? `The assistant's AI provider is misconfigured on the server: ${aiProblem}` : 'The assistant has no AI provider configured on the server (set ANTHROPIC_API_KEY, OPENAI_API_KEY or OPENAI_BASE_URL).',
+          error: aiProblem ? `mikiwame's AI provider is misconfigured on the server: ${aiProblem}` : 'mikiwame has no AI provider configured on the server (set ANTHROPIC_API_KEY, OPENAI_API_KEY or OPENAI_BASE_URL).',
           kind,
           hint: recoveryHintFor(kind),
         }, corsHeaders);
@@ -671,17 +779,17 @@ export function createExplainHandler(o = {}) {
       // The same harness as the knowledge-engine path: runtime evidence, controlled language, and the final gate.
       const prepared = lens === 'quiz' ? null : harness.prepare({ question, items: [], element, lens, traceId: pinned });
       const system = devSystemPrompt({ context: prepared?.context ? `${r.context}\n${prepared.context}` : r.context, page, lens }) + (prepared ? `\n\n${prepared.rules}` : '');
-      let text = await callModel({ system, messages, maxTokens: 1800 });
-      let gate = null;
+      let text; let gate = null; let verdict = null;
       if (prepared) {
-        const f = await harness.finish({ text, runtime: prepared.runtime, askFn: callModel, system, messages, maxTokens: 1800, citations: (t) => checkCitations(ix, shown, t).list, evidenceText: `${r.context}\n${question}` });
+        const f = await harness.respond({ prepared, askFn: callModel, system, messages, maxTokens: 1800, citations: (t) => checkCitations(ix, shown, t).list, evidenceText: `${r.context}\n${question}` });
         text = f.text;
         gate = f.gate;
-      }
+        verdict = f.verdict;
+      } else text = await callModel({ system, messages, maxTokens: 1800 });
       // Developer answers cite code: every path:line is checked against the index, never taken on trust.
       const checked = checkCitations(ix, shown, text);
       const citations = checked.list.map((c) => ({ ref: c.text, file: c.file, line: c.line, status: c.status, reason: c.reason }));
-      send(res, 200, { text, sources, lens, citations, evidence: { citations: checked, gate, recording: prepared ? (prepared.runtime.used ? { used: true, trace: prepared.runtime.trace } : { used: false, reason: prepared.runtime.reason }) : undefined } }, corsHeaders);
+      send(res, 200, { text, sources, lens, citations, evidence: { citations: checked, gate, ...(verdict ? { verdict } : {}), recording: prepared ? (prepared.runtime.used ? { used: true, trace: prepared.runtime.trace } : { used: false, reason: prepared.runtime.reason }) : undefined } }, corsHeaders);
       return true;
     } catch (e) {
       if (e instanceof PreviewCaptured) {

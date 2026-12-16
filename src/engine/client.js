@@ -87,6 +87,10 @@ export class EngineClient extends EventEmitter {
       return this.#fail(new EngineError(`could not start the engine: ${e.message}`, { kind: 'unavailable', cause: e }));
     }
     this.#child = child;
+    // An idle engine must never keep the host process alive (a CLI command or a test that used it would never exit).
+    // A request in flight still does, through its own timeout timer; the engine ends by itself when its stdin closes.
+    child.unref();
+    child.stdin?.unref?.(); child.stdout?.unref?.(); child.stderr?.unref?.();
     this.#buf = '';
     this.#stderr = '';
     const spawned = new Promise((resolve, reject) => {

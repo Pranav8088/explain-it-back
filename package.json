@@ -1,7 +1,7 @@
 {
   "name": "mikiwame",
   "version": "0.5.0-rc.0",
-  "description": "Understand, debug and verify a codebase: index it, record what actually runs, rank the likely cause of a failure, and (with your own AI key) propose a fix you approve and verify with your tests. Works without an AI key. Nothing leaves your machine without your consent.",
+  "description": "Understand and debug any codebase with AI: evidence-labelled answers, click investigation with request timelines, likely-cause ranking, and fixes you approve and verify. Works without an AI key. Nothing leaves your machine without your consent.",
   "type": "module",
   "license": "MIT",
   "bin": {
@@ -29,12 +29,13 @@
     "engine:package": "node scripts/package-engine.mjs",
     "engine:test": "cargo test --locked --manifest-path engine/Cargo.toml",
     "test:e2e": "node test/e2e/widget.e2e.mjs && node test/e2e/devmode.e2e.mjs && node test/e2e/knowledge.e2e.mjs && node test/e2e/runtime.e2e.mjs && node test/e2e/phase2.e2e.mjs && node test/e2e/composer.e2e.mjs && node test/e2e/usability.e2e.mjs && node test/e2e/workspace.e2e.mjs && node test/e2e/consent.e2e.mjs && node test/e2e/investigate.e2e.mjs && node test/e2e/login.e2e.mjs",
-    "eval": "node test/eval/knowledge.eval.mjs",
+    "eval": "node test/eval/run.mjs",
+    "eval:live": "node test/eval/run.mjs --live",
+    "eval:knowledge": "node test/eval/knowledge.eval.mjs",
     "demo": "node demo/shop/run.mjs",
     "demo:page-only": "node test/e2e/serve.mjs",
     "prepublishOnly": "npm test",
-    "demo:traced": "node scripts/demo-traced.mjs",
-    "demo:login": "node scripts/demo-login.mjs"
+    "demo:traced": "node scripts/demo-traced.mjs"
   },
   "devDependencies": {
     "playwright": "*"
@@ -46,7 +47,7 @@
     "widget/",
     "templates/",
     "engine/bin/",
-    "docs/",
+    "docs/architecture/knowledge-engine.md",
     "README.md",
     "LICENSE",
     "CHANGELOG.md",

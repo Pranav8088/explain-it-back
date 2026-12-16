@@ -74,6 +74,9 @@ export function registerSensitiveNames(names, { replace = false } = {}) {
   return CUSTOM_NAMES.size;
 }
 
+/** The developer-declared sensitive names, squashed: sent to the engine so it redacts exactly what this process would. */
+export const sensitiveNames = () => [...CUSTOM_NAMES];
+
 export function isSecretName(name) {
   if (CUSTOM_NAMES.size && CUSTOM_NAMES.has(squash(name))) return true;
   const words = String(name).replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);

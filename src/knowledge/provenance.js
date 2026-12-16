@@ -5,6 +5,7 @@
 export const PROVENANCE = {
   extracted: { confidence: 0.95, label: 'verified', means: 'read directly from the source at the cited line' },
   'import-resolved': { confidence: 0.9, label: 'verified', means: "resolved through the file's import statements" },
+  'type-resolved': { confidence: 0.9, label: 'verified', means: "resolved through the receiver's declared type and the dependency-injection registration (C# syntax tree, read by the Rust engine)" },
   'framework-rule': { confidence: 0.85, label: 'verified', means: 'resolved by a framework rule (router registration, exact URL and method match, file-based route)' },
   'graphify-extracted': { confidence: 1, label: 'verified', means: 'imported from Graphify (tree-sitter AST), tagged EXTRACTED' },
   'framework-rule-partial': { confidence: 0.6, label: 'inferred', means: 'partial framework match (URL suffix under a mounted prefix, or unknown HTTP method)' },

@@ -1,4 +1,4 @@
-// "Explain it back" mode: instead of explaining, the assistant asks the learner questions,
+// "Explain it back" mode: instead of explaining, mikiwame asks the learner questions,
 // grades their own-words answers, and corrects misconceptions. Shared by the CLI and the widget.
 // The client (not the model) counts questions, so the quiz always ends after `total` answers.
 import { escapeTags } from './escape.js';

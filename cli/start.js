@@ -5,12 +5,19 @@
 //   mikiwame start                       your app is already running on port 3000
 //   mikiwame start --app 5173            ... on another port (or a full URL)
 //   mikiwame start -- npm run dev        start your app too, and stop it when you stop mikiwame
+//
+// Live debugging (Node apps started by `start --`): the app is started with the Node inspector on this computer, the proxy
+// notices a failed response (status 500 and up; `--fail-on 400` to include client errors), and the autopilot
+// (src/investigate/autopilot.js) watches the NEXT occurrence with non-pausing tracepoints and reports where the data first
+// went wrong. `--no-debug` turns it off; `--inspect-port <n>` attaches to an app that is already running with --inspect.
 import http from 'node:http';
 import net from 'node:net';
 import { spawn } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { basename, join, resolve } from 'node:path';
 import { createExplainHandler } from '../server/explain-server.js';
+import { createAutopilot } from '../src/investigate/autopilot.js';
+import { defaultTracePath, openTraceStore } from '../src/trace/open.js';
 import { askPlainLine, detectProviders, isLocalBaseUrl, llmFromEnv, readMaskedLine, saveEnvFile } from '../src/provider.js';
 import { defaultModel } from '../src/llm.js';
 import { cmdInit, cmdKnowledgeBuild, ensureGitignore } from './commands.js';
@@ -37,7 +44,7 @@ export function injectWidget(html) {
 }
 
 /** The proxy: everything except /explain goes to the app; HTML gets the widget; WebSockets (hot reload) pass through. */
-export function createAppProxy({ target, explain, publicOrigin }) {
+export function createAppProxy({ target, explain, publicOrigin, observe }) {
   const down = (res, why) => res.writeHead(502, { 'content-type': 'text/html; charset=utf-8' }).end(`<!doctype html><meta charset="utf-8"><title>App not reachable</title><body style="font:16px system-ui;max-width:40em;margin:3em auto"><h1>Your app is not running on port ${target.port}</h1><p>mikiwame is waiting for it (${why}). Start your app (for example <code>npm run dev</code>), then refresh this page. If it uses another port, restart with <code>mikiwame start --app &lt;port&gt;</code>.</p>${SNIPPET}`);
   const server = http.createServer(async (req, res) => {
     if (await explain(req, res)) return;
@@ -45,9 +52,14 @@ export function createAppProxy({ target, explain, publicOrigin }) {
     for (const [k, v] of Object.entries(req.headers)) if (!HOP.has(k)) headers[k] = v;
     headers.host = target.authority;
     delete headers['accept-encoding']; // so HTML arrives as text we can add the icon to
+    const t0 = Date.now();
+    // Credentials are never read, only noticed: a request that carried any is never offered for replay.
+    const credentialed = Object.keys(req.headers).some((k) => /^(authorization|proxy-authorization|cookie)$|auth|token|key|session|csrf/i.test(k));
     if (headers.origin) headers.origin = target.origin;
     if (headers.referer) headers.referer = String(headers.referer).replace(publicOrigin, target.origin);
     const up = http.request({ host: target.host, port: target.port, method: req.method, path: req.url, headers }, (r) => {
+      // Observation only: method, path, status and time. Never headers or bodies.
+      if (observe) res.once('finish', () => { try { observe({ method: req.method, url: req.url, status: r.statusCode, ms: Date.now() - t0, t: Date.now(), credentialed, replayUrl: `http://${target.host.includes(':') ? `[${target.host}]` : target.host}:${target.port}${req.url}` }); } catch { /* observing must never affect the response */ } });
       const out = {};
       for (const [k, v] of Object.entries(r.headers)) if (!HOP.has(k)) out[k] = v;
       if (out.location) out.location = String(out.location).replace(target.origin, publicOrigin).replace(`http://localhost:${target.port}`, publicOrigin);
@@ -255,7 +267,101 @@ function detectRunCommand(root) {
   try { const s = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).scripts || {}; return s.dev ? 'npm run dev' : s.start ? 'npm start' : null; } catch { return null; }
 }
 
-export async function cmdStart({ dir = '.', app, port = 4500, run, log = console.log }) {
+// ---------------------------------------------------------------- live debugging
+
+const NODE_COMMANDS = new Set(['node', 'nodemon', 'ts-node', 'ts-node-dev', 'tsx', 'npm', 'npx', 'yarn', 'pnpm', 'next', 'vite', 'nuxt', 'nuxi', 'remix', 'astro', 'webpack', 'react-scripts', 'cross-env', 'dotenv', 'env']);
+const OTHER_RUNTIMES = new Set(['dotnet', 'python', 'python3', 'py', 'java', 'mvn', 'mvnw', 'gradle', 'gradlew', 'go', 'cargo', 'ruby', 'rails', 'bundle', 'php', 'composer', 'flask', 'uvicorn', 'gunicorn', 'django-admin', 'bun', 'deno']);
+
+/** `"C:\\tools\\npm.cmd" run dev` -> `npm` (the program a start command begins with). */
+export function commandProgram(run) {
+  const first = String(run || '').trim().replace(/^(\w+=\S*\s+)+/, '').match(/^"([^"]+)"|^'([^']+)'|^(\S+)/);
+  const word = first ? first[1] || first[2] || first[3] : '';
+  return basename(word.replace(/\\/g, '/')).toLowerCase().replace(/\.(cmd|exe|bat|ps1)$/, '');
+}
+
+/** 'node' (the program itself), 'wrapper' (npm, yarn, nodemon ...: Node processes start below it), 'other' (not Node) or 'unknown'. */
+export function classifyCommand(run) {
+  const p = commandProgram(run);
+  if (p === 'node') return 'node';
+  if (NODE_COMMANDS.has(p)) return 'wrapper';
+  if (OTHER_RUNTIMES.has(p)) return 'other';
+  return 'unknown';
+}
+
+/** Adds `flag` to NODE_OPTIONS without losing what the user already set. If they already enabled an inspector, theirs is left alone. */
+export function mergeNodeOptions(existing, flag) {
+  const have = String(existing || '').trim();
+  if (/(^|\s)--inspect(-brk|-wait)?(=|\s|$)/.test(have)) return { value: have, own: true };
+  return { value: have ? `${have} ${flag}` : flag, own: false };
+}
+
+const freePort = () => new Promise((ok, fail) => { const s = net.createServer(); s.once('error', fail); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => ok(p)); }); });
+
+/**
+ * Decides how live debugging is switched on. Pure apart from picking a free port.
+ * @returns {Promise<{mode: 'off'|'direct'|'wrapped'|'attach'|'unavailable', env?: object, port?: number, line: string}>}
+ */
+export async function planLiveDebugging({ run, debug = true, inspectPort, env = process.env } = {}) {
+  if (!debug) return { mode: 'off', line: 'Live debugging is off (--no-debug).' };
+  if (inspectPort !== undefined) return { mode: 'attach', port: inspectPort, line: `Live debugging is on: attached to the Node inspector on 127.0.0.1:${inspectPort}.` };
+  if (!run) return { mode: 'unavailable', line: 'Live debugging: to watch a failing request, start the app through mikiwame (mikiwame start -- npm run dev) or pass --inspect-port <n> for an app already running with --inspect.' };
+  const kind = classifyCommand(run);
+  if (kind === 'other' || kind === 'unknown') return { mode: 'unavailable', line: `Live debugging: ${kind === 'other' ? 'this does not look like a Node app' : 'mikiwame cannot tell that this is a Node app'}, so static planning works but live watching is Node-only for now.` };
+  const own = mergeNodeOptions(env.NODE_OPTIONS, '--inspect');
+  if (own.own) { const m = /--inspect(?:-brk|-wait)?=(?:[^\s:]*:)?(\d+)/.exec(own.value); return { mode: 'attach', port: m ? Number(m[1]) : 9229, line: `Live debugging is on: using the Node inspector you already enabled in NODE_OPTIONS (port ${m ? m[1] : 9229}).` }; }
+  if (kind === 'node') {
+    const port = await freePort();
+    return { mode: 'direct', port, env: { NODE_OPTIONS: mergeNodeOptions(env.NODE_OPTIONS, `--inspect=127.0.0.1:${port}`).value }, line: `Live debugging is on: a failed request is watched on its next retry (Node inspector, this computer only, port ${port}).` };
+  }
+  // npm, yarn, nodemon ...: several Node processes start, and they would fight over one fixed port. Each takes its own free port
+  // (`:0`) and announces it on stderr; the autopilot tries them until one has the route's code loaded.
+  return { mode: 'wrapped', env: { NODE_OPTIONS: mergeNodeOptions(env.NODE_OPTIONS, '--inspect=127.0.0.1:0').value }, line: 'Live debugging is on: a failed request is watched on its next retry (Node inspector, this computer only).' };
+}
+
+/** Stops the app and everything it started (a shell on Windows does not pass the signal on). */
+function killTree(child) {
+  if (!child || child.exitCode !== null || !child.pid) return;
+  try {
+    if (process.platform === 'win32') spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+    else child.kill();
+  } catch { /* gone */ }
+}
+
+const INSPECTOR_NOISE = /^(Debugger listening on ws:|For help, see: https:\/\/nodejs\.org\/en\/docs\/inspector|Debugger attached\.|Waiting for the debugger to disconnect)/;
+
+/** Line-wise filter for a child's stderr: learns inspector ports, hides the inspector's own banner, passes the rest on. */
+function teeStderr(child, { onPort, onOutput, quiet }) {
+  let pending = '';
+  const line = (l) => {
+    const m = /Debugger listening on ws:\/\/127\.0\.0\.1:(\d+)\//.exec(l);
+    if (m) onPort(Number(m[1]));
+    if (INSPECTOR_NOISE.test(l.trim())) return;
+    onOutput?.('stderr', `${l}\n`);
+    if (!quiet) process.stderr.write(`${l}\n`);
+  };
+  child.stderr.on('data', (d) => { pending += d; const parts = pending.split(/\r?\n/); pending = parts.pop(); parts.forEach(line); });
+  child.stderr.on('end', () => { if (pending) line(pending); pending = ''; });
+}
+
+function indexReader(indexPath) {
+  let cached = null; let mtime = 0;
+  return () => {
+    try { const m = statSync(indexPath).mtimeMs; if (m !== mtime || !cached) { cached = JSON.parse(readFileSync(indexPath, 'utf8')); mtime = m; } } catch { /* keep the last good index */ }
+    return cached;
+  };
+}
+
+const replayGet = (url) => new Promise((ok, fail) => {
+  const u = new URL(url);
+  if (!['127.0.0.1', '[::1]', 'localhost'].includes(u.hostname)) return fail(new Error('Replay only talks to this computer.'));
+  // A GET with no credentials of any kind: the same request a logged-out visitor would make.
+  const r = http.request({ host: u.hostname.replace(/^\[|\]$/g, ''), port: u.port, path: `${u.pathname}${u.search}`, method: 'GET', headers: { host: u.host } }, (res) => { res.resume(); res.on('end', () => ok({ status: res.statusCode })); });
+  r.setTimeout(15_000, () => r.destroy(new Error('The replay timed out.')));
+  r.on('error', fail);
+  r.end();
+});
+
+export async function cmdStart({ dir = '.', app, port = 4500, run, log = console.log, debug = true, inspectPort, failOn = 500, windowMs, manualPoints, onOutput, quietChild = false, engineClient }) {
   const root = resolve(dir);
   const target = parseTarget(app || '3000');
   const indexPath = join(root, '.explain', 'index.json');
@@ -267,10 +373,21 @@ export async function cmdStart({ dir = '.', app, port = 4500, run, log = console
   }
   ensureGitignore(root, ['.env']); // an API key saved below must never be committed
   const ob = await askForKey({ root, log });
-  const explain = createExplainHandler({ indexPath, root, dev: 'open' });
+
+  // Live debugging: the inspector ports to watch, the store the watch writes to, and the autopilot that uses both.
+  const live = await planLiveDebugging({ run, debug, inspectPort });
+  const ports = live.port ? [live.port] : [];
+  const getIndex = indexReader(indexPath);
+  const traceStore = openTraceStore({ path: defaultTracePath(indexPath), hashes: () => getIndex()?.hashes, warn: (m) => log(`  ${m}`) });
+  const autopilot = createAutopilot({
+    root, getIndex, store: traceStore, ports: () => [...ports].reverse(), log, replayGet, manualPoints, ...(windowMs ? { windowMs } : {}), ...(engineClient !== undefined ? { client: engineClient } : {}),
+    disabledReason: live.mode === 'off' ? 'Live debugging is off.' : 'Live watching is Node-only for now; static planning still works (mikiwame debug --route).',
+  });
+  const explain = createExplainHandler({ indexPath, root, dev: 'open', traceStore, autopilot });
   const publicOrigin = `http://localhost:${port}`;
-  const server = createAppProxy({ target, explain, publicOrigin });
-  server.on('close', () => explain.close());
+  const observe = (r) => autopilot.onResponse({ method: r.method, path: r.url, status: r.status, ms: r.ms, t: r.t, failure: r.status >= failOn, replayUrl: r.credentialed ? null : r.replayUrl });
+  const server = createAppProxy({ target, explain, publicOrigin, observe });
+  server.on('close', () => { autopilot.stop(); explain.close(); killTree(child); });
   await new Promise((ok, fail) => {
     server.once('error', (e) => fail(e.code === 'EADDRINUSE' ? new Error(`Port ${port} is already in use. Try: npx mikiwame start --port ${port + 1}`) : e));
     server.listen(port, '127.0.0.1', ok);
@@ -278,7 +395,10 @@ export async function cmdStart({ dir = '.', app, port = 4500, run, log = console
   const appUp = await new Promise((ok) => { const c = net.connect(target.port, target.host, () => { c.destroy(); ok(true); }); c.on('error', () => ok(false)); });
   let child = null;
   if (run) {
-    child = spawn(run, { cwd: root, shell: true, stdio: 'inherit', env: { ...process.env, PORT: String(target.port) } });
+    const pipeOut = !!onOutput || quietChild;
+    child = spawn(run, { cwd: root, shell: true, stdio: ['inherit', pipeOut ? 'pipe' : 'inherit', pipeOut || live.mode === 'wrapped' ? 'pipe' : 'inherit'], env: { ...process.env, ...(live.env || {}), PORT: String(target.port) } });
+    if (child.stdout) child.stdout.on('data', (d) => { onOutput?.('stdout', String(d)); if (!quietChild) process.stdout.write(d); });
+    if (child.stderr) teeStderr(child, { onPort: (p) => { if (!ports.includes(p)) ports.push(p); }, onOutput, quiet: quietChild });
     child.on('exit', (c) => log(`Your app stopped (exit ${c}).`));
   }
   log('');
@@ -286,8 +406,10 @@ export async function cmdStart({ dir = '.', app, port = 4500, run, log = console
   log('');
   log(`  Open    ${publicOrigin}${run ? '' : `    (your app on port ${target.port})`}`);
   if (!run && !appUp) log(`  Your app is not running on port ${target.port} yet. Start it${detectRunCommand(root) ? `: ${detectRunCommand(root)}` : ''}`);
+  log(`  ${live.line}`);
   log('  Stop    Ctrl+C        Help    npx mikiwame help');
-  const stop = () => { try { child?.kill(); } catch { /* gone */ } server.close(); setTimeout(() => process.exit(0), 300).unref(); };
+  const stop = () => { server.close(); setTimeout(() => process.exit(0), 300).unref(); };
   process.once('SIGINT', stop); process.once('SIGTERM', stop);
+  server.autopilot = autopilot; server.live = live; server.inspectorPorts = ports; server.traceStore = traceStore;
   return server;
 }

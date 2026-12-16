@@ -20,7 +20,9 @@ npm run demo                               # try it by hand (needs an AI key for
 | `server/explain-server.js` | HTTP handler: auth (dev token), validation, rate limit, retrieval + AI call |
 | `widget/explain-widget.js` | the `<explain-widget>` web component (no framework) |
 | `cli/` | `explain` command |
-| `demo/shop/` | small full-stack demo app used by the e2e tests |
+| `demo/shop/` | small full-stack demo app used by the e2e tests (not shipped) |
+| `test/fixtures/login-app/` | tiny sign-in sample app used only to test the click investigation (not shipped) |
+| `engine/` | optional Rust engine (tree-sitter, C# resolution); `npm run engine:build`, `npm run engine:test` |
 
 ## Adding a language
 

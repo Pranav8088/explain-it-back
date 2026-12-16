@@ -1,4 +1,4 @@
-// Starts the shop: serves public/, the JSON API, and the mikiwame assistant.
+// Starts the shop: serves public/, the JSON API, and mikiwame.
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize } from 'node:path';
@@ -39,7 +39,7 @@ async function readJson(req) {
   try { return raw ? JSON.parse(raw) : {}; } catch { return {}; }
 }
 
-/** extra(req, res) runs first and returns true if it handled the request (used for the assistant).
+/** extra(req, res) runs first and returns true if it handled the request (used for mikiwame).
  *  transform(relPath, text) optionally rewrites served .js files (used by execution recording). */
 export function createShopServer({ extra, transform } = {}) {
   const router = createRouter();

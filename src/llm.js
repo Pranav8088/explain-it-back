@@ -216,6 +216,17 @@ function finish(text, { truncated, refused, filtered, maxTokens }) {
   return t;
 }
 
+function parseArgs(raw) {
+  if (raw && typeof raw === 'object') return raw;
+  try { const v = JSON.parse(raw || '{}'); return v && typeof v === 'object' ? v : { __invalid: String(raw).slice(0, 200) }; } catch { return { __invalid: String(raw).slice(0, 200) }; }
+}
+
+function openAiText(choice, maxTokens) {
+  const refusal = typeof choice.message?.refusal === 'string' && choice.message.refusal;
+  if (refusal && !choice.message?.content) return `[The model declined to answer: ${refusal}]`;
+  return finish(choice.message?.content, { truncated: choice.finish_reason === 'length', filtered: choice.finish_reason === 'content_filter', maxTokens });
+}
+
 const openAiCompatibleAdapter = (id, label) => ({
   id,
   label,
@@ -235,6 +246,25 @@ const openAiCompatibleAdapter = (id, label) => ({
       headers,
       body: { model, ...limit, messages: [{ role: 'system', content: system }, ...messages] },
     };
+  },
+  toolWire: {
+    tools: (defs) => defs.map((d) => ({ type: 'function', function: { name: d.name, description: d.description, parameters: d.parameters } })),
+    messages: (msgs) => msgs.flatMap((m) => {
+      if (m?.role === 'tool') return (m.results || []).map((r) => ({ role: 'tool', tool_call_id: r.id, content: String(r.content ?? '') }));
+      if (m?.role === 'assistant' && m.toolCalls?.length) {
+        return [{ role: 'assistant', content: m.content || null, tool_calls: m.toolCalls.map((c) => ({ id: c.id, type: 'function', function: { name: c.name, arguments: JSON.stringify(c.args ?? {}) } })) }];
+      }
+      return [{ role: m.role, content: String(m?.content ?? '') }];
+    }),
+    parse(data, { maxTokens }) {
+      const choice = data?.choices?.[0];
+      if (!choice) throw new LLMError(`The AI provider sent an unexpected response${data?.error?.message ? `: ${redact(String(data.error.message))}` : ' (no choices)'}.`, { code: 'bad_response' });
+      const calls = Array.isArray(choice.message?.tool_calls) ? choice.message.tool_calls : [];
+      const toolCalls = calls.filter((c) => c?.function?.name).map((c, i) => ({ id: c.id || `call_${i}`, name: c.function.name, args: parseArgs(c.function.arguments) }));
+      const usage = { input: Number(data.usage?.prompt_tokens) || 0, output: Number(data.usage?.completion_tokens) || 0 };
+      if (toolCalls.length) return { text: typeof choice.message?.content === 'string' ? choice.message.content : '', toolCalls, usage };
+      return { text: openAiText(choice, maxTokens), toolCalls: [], usage };
+    },
   },
   parseResponse(data, { maxTokens }) {
     const choice = data?.choices?.[0];
@@ -260,6 +290,26 @@ export const PROVIDER_ADAPTERS = {
       if (browser) headers['anthropic-dangerous-direct-browser-access'] = 'true';
       const endpoint = `${(baseUrl || 'https://api.anthropic.com/v1').replace(/\/+$/, '')}/messages`;
       return { url: endpoint, headers, body: { model, max_tokens: maxTokens, system, messages } };
+    },
+    toolWire: {
+      // The system prompt and the tool list are identical across the steps of one answer: mark them cacheable.
+      system: (text) => [{ type: 'text', text, cache_control: { type: 'ephemeral' } }],
+      tools: (defs) => defs.map((d, i) => ({ name: d.name, description: d.description, input_schema: d.parameters, ...(i === defs.length - 1 ? { cache_control: { type: 'ephemeral' } } : {}) })),
+      messages: (msgs) => msgs.map((m) => {
+        if (m?.role === 'tool') return { role: 'user', content: (m.results || []).map((r) => ({ type: 'tool_result', tool_use_id: r.id, content: String(r.content ?? '') })) };
+        if (m?.role === 'assistant' && m.toolCalls?.length) {
+          return { role: 'assistant', content: [...(m.content ? [{ type: 'text', text: m.content }] : []), ...m.toolCalls.map((c) => ({ type: 'tool_use', id: c.id, name: c.name, input: c.args ?? {} }))] };
+        }
+        return { role: m.role, content: String(m?.content ?? '') };
+      }),
+      parse(data, { maxTokens }) {
+        if (!Array.isArray(data?.content)) throw new LLMError(`The AI provider sent an unexpected response${data?.error?.message ? `: ${redact(String(data.error.message))}` : ''}.`, { code: 'bad_response' });
+        const toolCalls = data.content.filter((b) => b?.type === 'tool_use' && b.name).map((b) => ({ id: b.id, name: b.name, args: b.input && typeof b.input === 'object' ? b.input : {} }));
+        const text = data.content.filter((b) => b?.type === 'text' && typeof b.text === 'string').map((b) => b.text).join('');
+        const usage = { input: Number(data.usage?.input_tokens) || 0, output: Number(data.usage?.output_tokens) || 0, cacheRead: Number(data.usage?.cache_read_input_tokens) || 0 };
+        if (toolCalls.length) return { text, toolCalls, usage };
+        return { text: finish(text, { truncated: data.stop_reason === 'max_tokens', refused: data.stop_reason === 'refusal', maxTokens }), toolCalls: [], usage };
+      },
     },
     parseResponse(data, { maxTokens }) {
       if (!Array.isArray(data?.content)) throw new LLMError(`The AI provider sent an unexpected response${data?.error?.message ? `: ${redact(String(data.error.message))}` : ''}.`, { code: 'bad_response' });
@@ -393,6 +443,57 @@ export async function ask({
   if (streaming) opts.stream = { kind: adapter.streamKind, onDelta };
   const data = await post(req.url, req.headers, streaming ? { ...req.body, stream: true } : req.body);
   return adapter.parseResponse(data, { maxTokens });
+}
+
+/** True when this provider setup can take part in a tool-calling turn (the OpenAI-compatible and Anthropic wire formats). */
+export function supportsTools(llm) {
+  if (!llm || llm.proxyUrl) return false;
+  return !!getProviderAdapter(llm.provider)?.toolWire;
+}
+
+/** Redacts a tool-calling conversation right before it leaves the process: the system prompt, every message and every tool result. */
+export function redactTurn({ system, messages }) {
+  return {
+    system: typeof system === 'string' ? redact(system) : system,
+    messages: (messages || []).map((m) => {
+      if (m?.role === 'tool') return { ...m, results: (m.results || []).map((r) => ({ ...r, content: redact(String(r.content ?? '')) })) };
+      return m && typeof m.content === 'string' ? { ...m, content: redact(m.content) } : m;
+    }),
+  };
+}
+
+/**
+ * One turn of a tool-using conversation. The model either answers (`toolCalls` is empty) or asks for tools to be run;
+ * the caller runs them and calls askTurn again with the results. Messages use one neutral shape that each adapter
+ * translates to its wire format:
+ *   {role:'user'|'assistant', content}  |  {role:'assistant', content, toolCalls:[{id,name,args}]}  |  {role:'tool', results:[{id,name,content}]}
+ * Providers without tool support (Gemini here, a proxyUrl) throw an LLMError of kind `unsupported_format`: callers fall back
+ * to a single-shot ask().
+ * @returns {Promise<{text: string, toolCalls: {id:string,name:string,args:object}[], usage: {input:number,output:number}}>}
+ */
+export async function askTurn({ provider = 'anthropic', apiKey, model, system, messages, tools = [], toolChoice, proxyUrl, baseUrl, headers, browser = false, fetchImpl, maxTokens = 1024, timeoutMs, signal, retries = 2, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
+  const adapter = getProviderAdapter(provider);
+  if (proxyUrl || !adapter?.toolWire) throw new LLMError(`Tool calling is not available for ${proxyUrl ? 'a proxy' : adapter?.label || provider}.`, { code: 'config', kind: 'unsupported_format' });
+  if (baseUrl) {
+    let parsed;
+    try { parsed = new URL(baseUrl); } catch { throw new LLMError(`The base URL is not a valid URL: "${baseUrl}".`, { code: 'config', kind: 'invalid_base_url' }); }
+    if (!/^https?:$/.test(parsed.protocol)) throw new LLMError(`The base URL must start with http:// or https:// (got "${baseUrl}").`, { code: 'config', kind: 'invalid_base_url' });
+  }
+  if (adapter.requiresBaseUrl({ baseUrl }) && !baseUrl) throw new LLMError('No base URL set for OpenAI-compatible provider.', { code: 'config', kind: 'invalid_base_url' });
+  if (adapter.requiresApiKey({ baseUrl }) && !apiKey) throw new LLMError('No API key set.', { code: 'config', kind: 'missing_key' });
+  model = model || adapter.defaultModel;
+  ({ system, messages } = redactTurn({ system, messages }));
+  const wire = adapter.toolWire;
+  const req = adapter.buildRequest({ apiKey, model, baseUrl, browser, headers, system, messages: [], maxTokens });
+  const body = { ...req.body, messages: undefined };
+  if (adapter.id === 'anthropic') { body.system = wire.system(system); body.messages = wire.messages(messages); }
+  else body.messages = [{ role: 'system', content: system }, ...wire.messages(messages)];
+  if (tools.length) body.tools = wire.tools(tools);
+  // 'none': the history still holds tool calls (so the tool list must be sent), but the model must now answer in words.
+  if (tools.length && toolChoice === 'none') body.tool_choice = adapter.id === 'anthropic' ? { type: 'none' } : 'none';
+  const opts = { timeoutMs: timeoutMs || defaultTimeoutMs(baseUrl), signal, retries, model, sleep };
+  const data = await call(fetchImpl || globalThis.fetch, req.url, { method: 'POST', headers: { 'content-type': 'application/json', ...req.headers }, body: JSON.stringify(body) }, opts);
+  return wire.parse(data, { maxTokens });
 }
 
 /**

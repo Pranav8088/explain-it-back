@@ -52,7 +52,7 @@ test('non-HTML, POST bodies, statuses and redirects pass through; redirects stay
   const red = await get(port, '/old');
   assert.equal(red.status, 302); assert.equal(red.headers.location, 'http://localhost:4500/new');
 }));
-test('/explain is the assistant (not the app), and works without any AI key', () => withProxy(async ({ port }) => {
+test('/explain is mikiwame (not the app), and works without any AI key', () => withProxy(async ({ port }) => {
   const c = JSON.parse((await get(port, '/explain/config')).body);
   assert.equal(c.unlocked, true); assert.equal(c.readiness.ai.status === 'ready', false);
   assert.equal((await get(port, '/explain/widget/explain-widget.js')).status, 200);
@@ -67,7 +67,7 @@ test('WebSockets (hot reload) are passed through', () => withProxy(async ({ port
 test('when the app is not running the page says so, still has the icon, and does not crash', () => withProxy(async ({ port }) => {
   const r = await get(port, '/');
   assert.equal(r.status, 502); assert.match(r.body, /not running on port 1/); assert.match(r.body, /explain-widget/);
-  assert.equal((await get(port, '/explain/config')).status, 200, 'the assistant itself is unaffected');
+  assert.equal((await get(port, '/explain/config')).status, 200, 'mikiwame itself is unaffected');
 }, { appUp: false }));
 test('only this computer can be the target; targets parse from a port or URL', () => {
   // The app is addressed as a browser would: Next.js dev answers a WebSocket upgrade from Origin http://127.0.0.1:3000 with a raw "Unauthorized".

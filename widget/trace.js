@@ -27,7 +27,7 @@ const isField = (el) => /^(input|textarea|select)$/i.test(el?.tagName || '');
  * @param {Window} [o.win]
  * @param {string} o.ingestUrl                where spans are sent (the explain server's trace/ingest)
  * @param {() => object} [o.headers]          extra headers for that request (the developer token)
- * @param {(url: string) => boolean} [o.exclude]  requests that are the assistant's own (never recorded)
+ * @param {(url: string) => boolean} [o.exclude]  requests that are mikiwame's own (never recorded)
  * @param {'basic'|'detailed'} [o.level]
  */
 export function createBrowserTracer({ win = window, ingestUrl, headers = () => ({}), exclude = () => false, level = 'basic' } = {}) {

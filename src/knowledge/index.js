@@ -104,13 +104,18 @@ export class KnowledgeEngine {
     const fullContext = prepared?.context ? `${context}\n${prepared.context}` : context;
     const system = (systemFor ? systemFor(fullContext) : fullContext) + '\n\n' + rules + (prepared ? `\n\n${prepared.rules}` : '');
     const convo = messages?.length ? messages : [{ role: 'user', content: question }];
-    let text = await askFn({ system, messages: convo, maxTokens: profile.maxTokens });
-    let gate = null;
+    let text; let gate = null; let verdict = null; let harnessLog;
     if (prepared) {
-      // The final gate: citations, runtime claims and credentials are checked before anything is shown.
-      const f = await harness.finish({ text, runtime: prepared.runtime, askFn, system, messages: convo, maxTokens: profile.maxTokens, citations: (t) => validateAnswer(pkg, t, this.code).citations, evidenceText: `${fullContext}\n${question}` });
-      text = f.text;
-      gate = f.gate;
+      // One answer inside the harness: the model call (single-shot, or the bounded tool loop), the self-check and the final
+      // gate (citations, runtime claims, credentials) all run before anything is shown.
+      const citations = (t) => validateAnswer(pkg, t, this.code).citations;
+      const evidenceText = `${fullContext}\n${question}`;
+      const f = typeof harness.respond === 'function'
+        ? await harness.respond({ prepared, askFn, system, messages: convo, maxTokens: profile.maxTokens, citations, evidenceText })
+        : await harness.finish({ text: await askFn({ system, messages: convo, maxTokens: profile.maxTokens }), runtime: prepared.runtime, askFn, system, messages: convo, maxTokens: profile.maxTokens, citations, evidenceText });
+      text = f.text; gate = f.gate; verdict = f.verdict; harnessLog = f.harness;
+    } else {
+      text = await askFn({ system, messages: convo, maxTokens: profile.maxTokens });
     }
     const runtimeUsed = !!prepared?.runtime.used;
     const validation = validateAnswer(pkg, text, this.code);
@@ -138,6 +143,8 @@ export class KnowledgeEngine {
         generation: pkg.generation,
         tokens: pkg.tokens,
         gate,
+        ...(verdict ? { verdict } : {}),
+        ...(harnessLog?.length ? { harness: harnessLog } : {}),
         recording: prepared ? (runtimeUsed ? { used: true, trace: prepared.runtime.trace, refs: prepared.runtime.refs.slice(0, 40), states: prepared.runtime.states.slice(0, 30).map((s) => ({ name: s.name, file: s.file, line: s.line, state: s.state, ref: s.ref || null })) } : { used: false, reason: prepared.runtime.reason }) : undefined,
       },
       pkg,

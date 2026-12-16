@@ -226,6 +226,65 @@ function inlineEnd(lines, start) {
   return start;
 }
 
+const ALLMAN_LANGS = new Set(['csharp']);
+const NOT_A_DECLARATION = /^\s*(?:return|throw|await|yield|else|using|new|var|if|while|for|foreach|switch|lock|case|goto)\b/;
+
+/** Index of the `}` closing the first `{` at or after (line, col); strings, chars and comments are skipped. -1 if none. */
+function matchBrace(lines, line, limit = 3000) {
+  let depth = 0;
+  let opened = false;
+  let block = false;
+  for (let i = line; i < lines.length && i < line + limit; i++) {
+    const l = lines[i];
+    for (let k = 0; k < l.length; k++) {
+      const ch = l[k];
+      if (block) { if (ch === '*' && l[k + 1] === '/') { block = false; k++; } continue; }
+      if (ch === '/' && l[k + 1] === '/') break;
+      if (ch === '/' && l[k + 1] === '*') { block = true; k++; continue; }
+      if (ch === '"' || ch === "'") {
+        const verbatim = ch === '"' && l[k - 1] === '@';
+        for (k++; k < l.length; k++) {
+          if (l[k] === '\\' && !verbatim) k++;
+          else if (l[k] === ch) { if (verbatim && l[k + 1] === '"') k++; else break; }
+        }
+        continue;
+      }
+      if (ch === '{') { depth++; opened = true; } else if (ch === '}' && opened && --depth === 0) return i;
+      else if (ch === ';' && !opened && depth === 0) return -1; // a declaration without a body
+    }
+  }
+  return -1;
+}
+
+/**
+ * The shared extractor finds where a body ends from indentation. C# is usually written with the opening brace on its own line
+ * at the declaration's indent, which that rule reads as "the body is empty": a method then has no calls and no class parent.
+ * For such languages the real body is found by matching braces, nested keyword lines are dropped (`return Ok(...)` is not a
+ * method) and parent links are rebuilt. Other languages are returned untouched.
+ */
+export function repairAllman(symbols, lines, langName) {
+  if (!ALLMAN_LANGS.has(langName)) return symbols;
+  const kept = symbols.filter((s) => !(s.kind === 'method' && NOT_A_DECLARATION.test(s.signature)));
+  for (const s of kept) {
+    const close = matchBrace(lines, s.line - 1);
+    if (close >= s.line - 1 && close + 1 > s.end) s.end = close + 1;
+  }
+  // A "method" that sits inside another method's body is a call spread over several lines, not a declaration.
+  const out = kept.filter((s) => s.kind !== 'method' || !kept.some((p) => p !== s && p.kind === 'method' && p.line < s.line && p.end >= s.end));
+  for (const s of out) {
+    delete s.parent;
+    const parent = out.filter((p) => p !== s && p.kind === 'class' && p.line < s.line && p.end >= s.end && p.indent < s.indent).at(-1);
+    if (parent) s.parent = parent.name;
+  }
+  // Attributes ([HttpPost("login")], [EnableRateLimiting("auth")], [Authorize]) are part of what a member does: show them with it.
+  for (const s of out) {
+    let first = s.line;
+    while (first > 1 && s.line - first < 8 && /^\s*\[[^\]]*\]\s*$/.test(lines[first - 2])) first--;
+    s.line = first;
+  }
+  return out;
+}
+
 function dedupeId(seen, id) {
   const n = (seen.get(id) || 0) + 1;
   seen.set(id, n);
@@ -334,7 +393,7 @@ export function extractFacts(path, raw) {
   fileEntity.roles = { ...fileEntity.roles, ...fileRoles };
 
   // Symbols
-  const raws = langDef ? extractSymbols(lines, langDef) : [];
+  const raws = langDef ? repairAllman(extractSymbols(lines, langDef), lines, langDef.name) : [];
   const symByRaw = new Map();
   const qnameOf = (s) => (s.parent ? `${s.parent}.${s.name}` : s.name);
   for (const s of raws) {

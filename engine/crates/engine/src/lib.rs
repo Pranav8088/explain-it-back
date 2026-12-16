@@ -1,8 +1,14 @@
 //! The engine core: reads requests, runs them (long ones on their own threads), supports cancellation and a
 //! graceful shutdown, and never lets one bad request take the process down.
+mod csharp;
 mod handlers;
 mod index;
+mod inspect;
+mod knowledge;
 mod lines;
+mod plan;
+mod redact;
+mod runtime;
 
 pub use lines::{read_line_limited, LineRead};
 

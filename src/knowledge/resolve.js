@@ -76,7 +76,7 @@ export function makePathResolver(paths) {
 /**
  * @param {object} catalog  lookups over the current graph (see CodeStore.catalog())
  */
-export function createResolver(catalog) {
+export function createResolver(catalog, { typeHints = null } = {}) {
   const fileCtx = new Map(); // file -> {bindings: Map(local -> {spec, imported, file}), imported: Set(files)}
   const ctxOf = (file) => {
     if (fileCtx.has(file)) return fileCtx.get(file);
@@ -99,6 +99,12 @@ export function createResolver(catalog) {
     const from = fromId ? catalog.entity(fromId) : null;
     // obj.method(): only methods qualify, unless the receiver is a module binding or a class name.
     if (receiver && receiver !== 'this' && receiver !== 'self') {
+      // A typed language: the receiver's declared type (and the DI registration behind an interface) names the target.
+      const th = typeHints?.lookup(file, receiver, name);
+      if (th) {
+        const typed = cands.filter((c) => c.file === th.file && c.parentName === th.type);
+        if (typed.length === 1) return result(typed[0].id, 'type-resolved', { why: th.via });
+      }
       const b = ctx.bindings.get(receiver);
       if (b?.file) {
         const inModule = cands.filter((c) => c.file === b.file);

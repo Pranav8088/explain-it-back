@@ -1,4 +1,4 @@
-// <explain-widget> — floating assistant that explains the app on screen.
+// <explain-widget> — floating panel that explains and debugs the app on screen.
 //
 // With a server (recommended):  <explain-widget server="/explain"></explain-widget>
 //   A developer tool: it needs a developer token unless the server is in local open mode, and then explains the
@@ -179,9 +179,9 @@ class ExplainWidget extends HTMLElement {
     const root = this.attachShadow({ mode: 'open' });
     root.innerHTML = `
       <link rel="stylesheet" href="${STYLESHEET}">
-      <button id="fab" aria-label="Open assistant" aria-expanded="false" aria-controls="panel" title="Ask about this page" hidden>${ICON}<span class="fab-label">Explain</span></button>
+      <button id="fab" aria-label="Open mikiwame" aria-expanded="false" aria-controls="panel" title="Ask about this page" hidden>${ICON}<span class="fab-label">Explain</span></button>
       <div id="pick-outline" hidden aria-hidden="true"></div>
-      <section id="panel" hidden aria-label="Page assistant" data-state="IDLE">
+      <section id="panel" hidden aria-label="mikiwame panel" data-state="IDLE">
         <div id="resize" role="separator" aria-orientation="vertical" aria-label="Resize the panel (arrow keys)" aria-valuemin="${DOCK_MIN}" tabindex="0"></div>
         <header><span>Explain this page</span>
           <button id="push" type="button" aria-pressed="false" aria-label="Push the page aside" title="Push the page aside instead of covering it">${ICONS.dock}</button>
@@ -194,10 +194,11 @@ class ExplainWidget extends HTMLElement {
           <label data-direct>API key <input id="key" type="password" autocomplete="off" placeholder="UNSAFE: kept in memory until you reload"></label>
           <p data-direct class="eib-warn">Unsafe direct mode: any script on this page can read this key. Local experiments only, never on a shared or production page. Safer: run <code>mikiwame serve</code> and set <code>server=...</code>.</p>
           <label data-direct>Model <input id="model" placeholder="default"></label>
-          <label data-server>Developer token <input id="devtoken" type="password" autocomplete="off" placeholder="unlocks the assistant"></label>
+          <label data-server>Developer token <input id="devtoken" type="password" autocomplete="off" placeholder="unlocks mikiwame"></label>
           <label><input id="speak" class="eib-check" type="checkbox"> Read answers aloud</label>
           <button id="save">Save</button>
         </div>
+        <div id="autopilot" hidden role="status" aria-live="polite" style="padding:6px 16px;font-size:12px;border-bottom:1px solid currentColor"></div>
         <nav id="views" role="tablist" aria-label="Views" hidden>
           <button id="tab-explain" role="tab" aria-selected="true" aria-controls="view-explain" type="button">Explain</button>
           <button id="tab-traces" role="tab" aria-selected="false" aria-controls="view-traces" tabindex="-1" type="button">Traces</button>
@@ -376,7 +377,28 @@ class ExplainWidget extends HTMLElement {
       this.tracer = createBrowserTracer({ ingestUrl: `${this.server}/trace/ingest`, headers: () => this.#headers(), exclude: (u) => { try { return new URL(u, location.href).href.startsWith(own); } catch { return false; } } });
       this.workspace = createWorkspace({ root, server: this.server, headers: () => this.#headers(), config: () => this.config, reloadConfig: () => this.#loadConfig(), tracer: this.tracer, host: this });
       this.#loadConfig();
+      this.#watchAutopilot();
     } else this.#applyAccess();
+  }
+
+  // ---------- autopilot banner: one line while mikiwame is waiting for a retry, or has found where the data went wrong ----------
+  #autopilotTimer = null;
+  #watchAutopilot() {
+    const el = this.$('autopilot');
+    const tick = async () => {
+      if (!el || document.hidden || !this.config?.unlocked) return;
+      let a = null;
+      try { const r = await fetch(`${this.server}/investigate/autopilot`, { headers: this.#headers() }); a = r.ok ? await r.json() : null; } catch { /* the server may be restarting */ }
+      const f = a?.failure ? `${a.failure.method} ${a.failure.path}` : '';
+      if (!a || !['armed', 'captured', 'analysed'].includes(a.state) || !f) { el.hidden = true; return; }
+      el.textContent = '';
+      const found = a.state === 'analysed' && a.traceId;
+      el.append(found ? `Found it: ${a.verdict?.headline || 'where the data went wrong'} ` : a.state === 'captured' ? `Captured ${f}; working out where it went wrong. ` : `Watching ${f}: retry it. `);
+      if (found) { const b = Object.assign(document.createElement('button'), { type: 'button', textContent: 'Open case file' }); b.onclick = () => { this.#showView('traces'); this.workspace?.openTrace(a.traceId); }; el.append(b); }
+      el.hidden = false;
+    };
+    tick();
+    this.#autopilotTimer = setInterval(tick, 3000);
   }
 
   // ---------- state ----------
@@ -415,6 +437,7 @@ class ExplainWidget extends HTMLElement {
     } catch {}
   }
   disconnectedCallback() {
+    clearInterval(this.#autopilotTimer);
     this.#sessionEpoch++;
     this.#abortInFlight();
     this.#cancelTransient();
@@ -755,7 +778,7 @@ class ExplainWidget extends HTMLElement {
     if (!r) {
       if (this.config === null && this.#configSeq > 0) {
         el.dataset.status = 'unavailable';
-        el.textContent = 'Assistant server unreachable. Check that the server is running.';
+        el.textContent = 'The mikiwame server is unreachable. Check that it is running.';
         el.hidden = false;
       } else {
         el.hidden = true;
@@ -1193,10 +1216,10 @@ class ExplainWidget extends HTMLElement {
     if (e?.name === 'AbortError') return e;
     const looksNetwork = e instanceof TypeError || /failed to fetch|networkerror|load failed|network request failed|terminated|aborted/i.test(String(e?.message || ''));
     if (!looksNetwork) return e;
-    const where = this.server || 'the assistant server';
+    const where = this.server || 'the mikiwame server';
     return new Error(midAnswer
       ? `The connection to ${where} dropped while the answer was being written. The server probably restarted, or the AI provider cut the response. Ask again; if it keeps happening, check the terminal running mikiwame.`
-      : `Cannot reach the assistant server (${where}). It is stopped or restarting. Check the terminal running mikiwame, then refresh this page.`);
+      : `Cannot reach the mikiwame server (${where}). It is stopped or restarting. Check the terminal running mikiwame, then refresh this page.`);
   }
 
   /** POST a question and read the answer as it is written (newline-delimited JSON). Resolves {ok, status, data}; older servers answer in one JSON body, which also works. */
@@ -1373,7 +1396,7 @@ class ExplainWidget extends HTMLElement {
 
   // ---------- runtime screen intelligence ----------
   #runtimeReady() {
-    if (!this.server) return 'Recording needs the assistant server (it holds the code index).';
+    if (!this.server) return 'Recording needs the mikiwame server (it holds the code index).';
     if (!this.config?.unlocked) return 'Recording needs developer access (a valid developer token, or this server in local open mode).';
     if (!this.config?.knowledge) return 'This server has no knowledge graph yet. Run: mikiwame index';
     return null;
@@ -1394,7 +1417,7 @@ class ExplainWidget extends HTMLElement {
     await this.#ensureConfig();
     if (myEpoch !== this.#sessionEpoch) return;
     // Tracing a click needs the server and developer access. The knowledge graph is optional (it only adds link corroboration).
-    if (!this.server || !this.tracer) return this.#say('bot', 'Recording needs the assistant server (it keeps the recording and the code index).');
+    if (!this.server || !this.tracer) return this.#say('bot', 'Recording needs the mikiwame server (it keeps the recording and the code index).');
     if (!this.config?.unlocked) return this.#say('bot', 'Recording needs developer access (a valid developer token, or this server in local open mode).');
     this.#stopPick();
     this.#say('bot', 'Recording. Click the element as a user would (the click really runs). The requests it makes in the next few seconds are recorded with their headers and bodies. Passwords, tokens, cookies, keys and personal data are hidden before anything is stored, and nothing leaves this computer unless you ask the AI to explain it. Esc cancels.');

@@ -140,7 +140,7 @@ export function createConsentStore({ dir = null, clock = Date.now } = {}) {
 export function disclosure(identity) {
   const where = identity.local ? 'a model on this machine, so nothing leaves it' : `${identity.name} at ${identity.host}`;
   return [
-    `Your question and the evidence the assistant selected for it will be sent to ${where}.`,
+    `Your question and the evidence mikiwame selected for it will be sent to ${where}.`,
     'That can include: source code and comments, documentation sections, git history lines, recorded execution steps (function names, file and line, timings), error messages and stack locations, and the conversation so far.',
     'It never includes: your API keys or the developer token, request or response bodies, or cookie and authorization headers. Secret-looking text (keys, tokens, passwords, connection strings) is replaced with [REDACTED] before sending; this is pattern-based and can miss an unusual format.',
     identity.local ? '' : 'The provider\'s own terms decide how it stores and uses what it receives. This tool does not control that.',

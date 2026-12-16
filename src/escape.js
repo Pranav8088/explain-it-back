@@ -12,6 +12,9 @@ export const PROMPT_TAGS = [
   'routes', 'screen', 'screen_element_found_in_code', 'static_signals', 'terminal_output', 'unresolved_calls',
   // used by the knowledge engine's evidence formatter (src/knowledge/format.js)
   'evidence_package', 'flow', 'coverage', 'gaps', 'prior_verified_answer', 'evidence',
+  // used by the answer harness (src/harness): recorded runs, tool results and the rules blocks around them
+  'runtime_evidence', 'runtime_analysis', 'runtime_rules', 'flow_vs_observed', 'investigation_flow', 'data_flow', 'request',
+  'tool_result', 'tool_rules', 'verdict_rules',
 ];
 const TAG = new RegExp(`<(/?)(${PROMPT_TAGS.join('|')})(?=[\\s/>]|$)`, 'gi');
 

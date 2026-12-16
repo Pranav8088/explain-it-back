@@ -1,0 +1,9 @@
+[package]
+name = "eib-redact"
+description = "Secret and personal-data redaction for the explain-it-back engine: one implementation, proven identical to the JavaScript reference"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde_json.workspace = true

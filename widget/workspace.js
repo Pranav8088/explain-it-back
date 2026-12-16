@@ -1,6 +1,8 @@
 // The investigation views of the widget: Traces (recorded executions, call tree with waterfall, span detail, source)
 // and Status (what is actually running). Every number and row comes from the server's recorded data; nothing here is
 // sample data. All DOM is built with textContent / attributes: server data can never become markup.
+import { createDebugger, spansOfMethod } from './debugger.js';
+import { createCaseFile, explainCasePrompt } from './case.js';
 const KIND_LABEL = { 'http.server': 'server request', 'http.client': 'outgoing request', function: 'function', 'dom.event': 'browser event', exception: 'exception', logpoint: 'logpoint' };
 const ms = (n) => (n >= 1000 ? `${(n / 1000).toFixed(2)} s` : n >= 10 ? `${Math.round(n)} ms` : `${n.toFixed(n < 1 ? 2 : 1)} ms`);
 const clock = (t) => new Date(t).toLocaleTimeString([], { hour12: false });
@@ -178,6 +180,102 @@ export function createWorkspace({ root, server, headers, config, reloadConfig = 
     };
   }
 
+  // ---------- debugger view: methods, critical path, anomalies, comparison ----------
+  const dbg = createDebugger({
+    // The question goes through the Explain view's normal send path (and its consent gate); show that view so the answer is seen.
+    ask: (q) => { $('tab-explain')?.click(); host.send(q); },
+    onSelect: (sel) => {
+      if (!sel) { highlight(new Set()); return; }
+      if (sel.spanId) { selectSpan(sel.spanId, { focus: true }); return; }
+      const spans = spansOfMethod(sel.method, rows.map((r) => r.n));
+      highlight(new Set(spans.map((s) => s.spanId)));
+      if (spans.length) selectSpan(spans.find((s) => s.file)?.spanId || spans[0].spanId);
+    },
+    onCompare: () => compareWithPrevious(),
+    onFlowCompare: (on) => loadDataflow(on),
+  });
+  // ---------- case file: the verdict first, with its evidence (feature-detected: an older server just has none) ----------
+  const caseFile = createCaseFile({
+    onOpen: (id) => selectSpan(id, { focus: true }),
+    onExplain: (c, md) => { $('tab-explain')?.click(); host.send(explainCasePrompt(c, md)); },
+    onCopy: async (md) => {
+      try { await navigator.clipboard.writeText(md); note('Case file copied (secrets removed).'); } catch (e) { note(`Could not copy the case file: ${e.message}`, 'error'); }
+    },
+  });
+  async function loadCase() {
+    const id = current?.traceId;
+    caseFile.hide();
+    if (!id || !unlocked()) return;
+    const base = baseOf();
+    try {
+      const r = await api(`investigate/case?id=${encodeURIComponent(id)}${base ? `&base=${encodeURIComponent(base.traceId)}` : ''}`, {}, 'case');
+      if (destroyed || current?.traceId !== id || !r?.case) return;
+      caseFile.show(r.case, r.markdown || '');
+    } catch { /* older server, no data, or a newer trace was opened: no case file, no banner */ }
+  }
+
+  let analysis = null;
+  let canCompare = false;
+  const baseOf = () => traces.filter((t) => t.name === current.name && t.t0 < current.t0 && t.traceId !== current.traceId).sort((a, b) => b.t0 - a.t0)[0];
+
+  function highlight(ids) {
+    for (const li of $('trace-tree').children) li.toggleAttribute('data-hl', ids.has(li.dataset.id));
+  }
+
+  /** Mark the critical path and anomalies on the tree rows. */
+  function markRows() {
+    const crit = new Set(analysis?.criticalPath || []);
+    const anomalies = new Map();
+    for (const a of analysis?.anomalies || []) if (a.spanId && !anomalies.has(a.spanId)) anomalies.set(a.spanId, a);
+    for (const li of $('trace-tree').children) {
+      li.toggleAttribute('data-crit', crit.has(li.dataset.id));
+      li.querySelector('.dbg-badge')?.remove();
+      const a = anomalies.get(li.dataset.id);
+      if (!a) continue;
+      const b = h('span', `dbg-badge dbg-badge--${a.kind}`, a.kind);
+      b.title = a.reason;
+      li.querySelector('.sp-kind')?.append(b);
+    }
+  }
+
+  async function renderAnalysis() {
+    const id = current.traceId;
+    analysis = null;
+    dbg.clear();
+    if (!unlocked()) return;
+    let r;
+    try { r = await api(`investigate/analyze?id=${encodeURIComponent(id)}`, {}, 'analyze'); } catch { return; } // not available (older server) or no data: the panel stays hidden
+    if (destroyed || current?.traceId !== id || !r?.analysis) return;
+    analysis = r.analysis;
+    canCompare = !!baseOf();
+    dbg.setData(analysis, rows.map((x) => x.n), current, { compare: canCompare });
+    markRows();
+    loadDataflow(false);
+  }
+
+  /** The data journey. Feature-detected: any error (older server, no data) leaves it hidden with no banner. */
+  async function loadDataflow(compare) {
+    const id = current?.traceId;
+    const base = compare ? baseOf() : null;
+    if (compare && !base) return;
+    try {
+      const r = await api(`investigate/dataflow?id=${encodeURIComponent(id)}${base ? `&base=${encodeURIComponent(base.traceId)}` : ''}`, {}, 'dataflow');
+      if (destroyed || current?.traceId !== id) return;
+      if (r?.dataflow) dbg.setFlow(r.dataflow); else if (!compare) dbg.setFlow(null);
+    } catch { if (!compare && current?.traceId === id) dbg.setFlow(null); }
+  }
+
+  async function compareWithPrevious() {
+    const base = baseOf();
+    if (!base) { dbg.setMessage('There is no earlier recording of this entry point to compare with.'); return; }
+    const id = current.traceId;
+    try {
+      const r = await api(`investigate/analyze?id=${encodeURIComponent(id)}&base=${encodeURIComponent(base.traceId)}`, {}, 'compare');
+      if (current?.traceId !== id) return;
+      if (r.diff) dbg.setDiff(r.diff, r.via); else dbg.setMessage('The server could not compare these two recordings.');
+    } catch (e) { if (e.name !== 'AbortError') dbg.setMessage(`Could not compare: ${e.message}`); }
+  }
+
   // ---------- list ----------
   function renderList() {
     const ul = $('trace-list');
@@ -229,6 +327,9 @@ export function createWorkspace({ root, server, headers, config, reloadConfig = 
     $('span-source').replaceChildren();
     $('trace-coverage').hidden = true;
     if ($('invest')) { $('invest').hidden = true; $('invest').replaceChildren(); }
+    caseFile.hide();
+    analysis = null;
+    dbg.clear();
   }
 
   async function openTrace(id, { select } = {}) {
@@ -241,6 +342,8 @@ export function createWorkspace({ root, server, headers, config, reloadConfig = 
       renderHead();
       renderTree();
       renderInvest();
+      loadCase();
+      renderAnalysis();
       selectSpan(select && rows.some((r) => r.n.spanId === select) ? select : rows[0]?.n.spanId);
       renderCoverage();
     } catch (e) {
@@ -524,6 +627,8 @@ export function createWorkspace({ root, server, headers, config, reloadConfig = 
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); const j = Math.min(items.length - 1, Math.max(0, i + (e.key === 'ArrowDown' ? 1 : -1))); items[j]?.focus(); }
     else if (e.key === 'Enter' && items[i]) { e.preventDefault(); openTrace(items[i].dataset.id); }
   });
+  $('trace-tree').before(dbg.el);
+  $('trace-note').after(caseFile.el);
   clearDetail();
 
   return {

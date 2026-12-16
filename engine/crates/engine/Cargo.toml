@@ -8,5 +8,9 @@ license.workspace = true
 [dependencies]
 eib-protocol = { path = "../protocol" }
 eib-indexer = { path = "../indexer" }
+eib-knowledge = { path = "../knowledge" }
+eib-runtime = { path = "../runtime" }
+eib-redact = { path = "../redact" }
+eib-inspector = { path = "../inspector" }
 serde.workspace = true
 serde_json.workspace = true

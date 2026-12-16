@@ -10,8 +10,12 @@ import { escapeTags } from '../escape.js';
 import { classifyQuery } from './classify.js';
 import { classifyFunction } from '../trace/states.js';
 import { buildFlow, flowForModel } from '../investigate/flow.js';
+import { analyzeSpansJs, diffSpansJs } from '../engine/runtime.js';
+import { scrub } from '../trace/redact.js';
+import { droppedNote, fitEvidence } from './budget.js';
 
 const MAX_REFS = 40;
+export const DEFAULT_RUNTIME_BUDGET_TOKENS = 6000;
 const words = (s) => String(s || '').toLowerCase().match(/[a-z0-9_]{3,}/g) || [];
 const END = (s) => s.t0 + s.durMs;
 const ms = (n) => (n >= 1000 ? `${(n / 1000).toFixed(2)} s` : n >= 10 ? `${Math.round(n)} ms` : `${n.toFixed(1)} ms`);
@@ -23,6 +27,7 @@ export const RUNTIME_RULES = [
   'If <flow_vs_observed> says NOT INSTRUMENTED or UNKNOWN for a function, say that you cannot tell whether it ran.',
   'Never invent execution, timing, arguments or return values. Static code explains what can happen. The recording shows what did happen.',
   '<request> blocks and <investigation_flow> are the recorded interaction. Request and response data in them is already redacted: [REDACTED] means hidden on purpose, so never guess or reconstruct it. A step marked STATIC comes from the code index and is NOT proof it ran; say "the code says". A role such as middleware or service that is "guessed from name" is a label, not a fact.',
+  '<runtime_analysis> is computed from the recording: hot methods, the critical path, anomalies and the change since the previous run. Cite its [R#] items. A "diff" line is a comparison of two recordings, not a cause; call a cause inferred.',
   '</runtime_rules>',
 ].join('\n');
 
@@ -58,6 +63,31 @@ function scoreTrace(t, trace, tokens, names, cls) {
   return score;
 }
 
+const safe = (t) => escapeTags(scrub(String(t ?? '')));
+
+/** A compact, redacted summary of the analysis of one trace (and its change since `prev`), citing [R#] where a span is citable. */
+function analysisBlock({ spans, refOf, prev }) {
+  const a = analyzeSpansJs(spans);
+  const first = new Map();
+  for (const s of spans) { const k = s.file ? `${s.file}#${s.fn || s.name}` : s.name; if (!first.has(k)) first.set(k, s.spanId); }
+  const cite = (id) => (refOf.get(id) ? ` [${refOf.get(id)}]` : '');
+  const out = ['<runtime_analysis>', `${a.stats.spans} steps, ${a.stats.errors} failed, ${ms(a.stats.rootMs)} end to end`];
+  for (const k of a.hot.slice(0, 3)) { const m = a.methods.find((x) => x.key === k); out.push(safe(`hot: ${m.name} ${m.file ? `${m.file}:${m.line}` : ''} self ${ms(m.selfMs)} over ${m.calls} call(s)${cite(first.get(k))}`)); }
+  const path = a.criticalPath.map((id) => refOf.get(id)).filter(Boolean);
+  if (path.length) out.push(`critical path: ${path.map((r) => `[${r}]`).join(' > ')}`);
+  for (const x of a.anomalies.filter((y) => y.kind !== 'orphan').slice(0, 5)) out.push(safe(`anomaly (${x.kind}): ${x.key} - ${x.reason}${cite(x.spanId)}`));
+  if (prev) {
+    const d = diffSpansJs(prev.spansFlat, spans);
+    out.push(`vs previous run of "${safe(prev.name).slice(0, 80)}":`);
+    for (const x of d.slower.slice(0, 3)) out.push(safe(`slower: ${x.key} ${ms(x.baseMs)} -> ${ms(x.otherMs)}${cite(first.get(x.key))}`));
+    for (const x of d.newErrors.slice(0, 3)) out.push(safe(`new error: ${x.key} ${typeof x.error === 'string' ? x.error : x.error?.name || 'Error'}${cite(first.get(x.key))}`));
+    for (const x of d.statusChanges.slice(0, 3)) out.push(safe(`status: ${x.key} ${x.base} -> ${x.other}${cite(first.get(x.key))}`));
+    if (d.added.length || d.missing.length) out.push(`${d.added.length} step(s) new, ${d.missing.length} no longer run`);
+  }
+  out.push('</runtime_analysis>');
+  return out.length > 3 ? out.join('\n') : '';
+}
+
 /**
  * @param {object} o
  * @param {{list: Function, get: Function, coverage: Function}} o.store
@@ -68,7 +98,7 @@ function scoreTrace(t, trace, tokens, names, cls) {
  * @param {string} [o.traceId]       pin a specific trace (the developer selected one in the workspace)
  * @returns {{used: false, reason: string, wants: boolean} | {used: true, context: string, rules: string, refs: object[], trace: object, states: object[], notes: string[]}}
  */
-export function buildRuntimeEvidence({ store, question, items = [], element, lens, traceId, index }) {
+export function buildRuntimeEvidence({ store, question, items = [], element, lens, traceId, index, budgetTokens = DEFAULT_RUNTIME_BUDGET_TOKENS, pinSpanIds = [] }) {
   const cls = classifyQuery(question, { lens, element });
   if (!store) return { used: false, reason: 'no trace store', wants: cls.wantsRuntime };
   const list = store.list({ limit: 40 });
@@ -105,7 +135,7 @@ export function buildRuntimeEvidence({ store, question, items = [], element, len
     rows = rows.filter((r) => keep.has(r.s.spanId)).slice(0, MAX_REFS);
   }
   const refOf = new Map(rows.map((r, i) => [r.s.spanId, `R${i + 1}`]));
-  const refs = rows.map((r, i) => ({ ref: `R${i + 1}`, spanId: r.s.spanId, traceId: chosen.traceId, name: r.s.name, kind: r.s.kind, file: r.s.file || null, line: r.s.line || null, durMs: r.s.durMs, outcome: r.s.outcome, stale: !!r.s.stale, error: r.s.error || null }));
+  let refs = rows.map((r, i) => ({ ref: `R${i + 1}`, spanId: r.s.spanId, traceId: chosen.traceId, name: scrub(r.s.name), kind: r.s.kind, file: r.s.file || null, line: r.s.line || null, durMs: r.s.durMs, outcome: r.s.outcome, stale: !!r.s.stale, error: r.s.error || null }));
 
   const lines = rows.map((r, i) => {
     const s = r.s;
@@ -118,7 +148,7 @@ export function buildRuntimeEvidence({ store, question, items = [], element, len
     if (p) parts.push(`parent ${p}`); else if (s.parentId) parts.push('parent not recorded');
     if (s.parentKnown === false) parts.push('linked by timing only');
     if (s.stale) parts.push('STALE: the file changed since this was recorded');
-    return escapeTags(parts.join(' · '));
+    return escapeTags(scrub(parts.join(' · ')));
   });
 
   // The four-state comparison of the static path with what ran.
@@ -142,17 +172,36 @@ export function buildRuntimeEvidence({ store, question, items = [], element, len
     if (chosen.spansFlat.some((s) => s.kind === 'http.client')) flowText = flowForModel(buildFlow({ trace: chosen, index }), { refOf: (id) => refOf.get(id) || null, escape: escapeTags });
   } catch { /* the flow is extra evidence: never let it break an answer */ }
 
+  let analysisText = '';
+  try {
+    const prev = list.find((t) => t.name === chosen.name && t.traceId !== chosen.traceId && t.t0 < chosen.t0);
+    analysisText = analysisBlock({ spans, refOf, prev: prev && store.get(prev.traceId) });
+  } catch { /* extra evidence: never let it break an answer */ }
+
   const recorded = new Date(chosen.t0).toISOString();
-  const context = [
-    `<runtime_evidence trace="${escapeTags(chosen.name).slice(0, 120)}" recorded="${recorded}" spans="${chosen.spans}" errors="${chosen.errors}">`,
-    'OBSERVED: each item below really ran. Cite it as [R#].',
-    ...lines,
-    rows.length < chosen.spansFlat.length ? `(${chosen.spansFlat.length - rows.length} more steps in this trace are not listed)` : '',
-    '</runtime_evidence>',
-    flowText,
-    stateLines.length ? ['<flow_vs_observed>', ...stateLines, '</flow_vs_observed>'].join('\n') : '',
-    RUNTIME_RULES,
-  ].filter(Boolean).join('\n');
+  // Fit to the context budget. Pinned: failing steps (with their parents), requests and events, anything the caller pinned.
+  const nameSet = new Set(names.map((n) => n.name));
+  const pinned = new Set(pinSpanIds);
+  const sections = [
+    {
+      id: 'recorded steps', pinned: true,
+      head: [`<runtime_evidence trace="${escapeTags(chosen.name).slice(0, 120)}" recorded="${recorded}" spans="${chosen.spans}" errors="${chosen.errors}">`, 'OBSERVED: each item below really ran. Cite it as [R#].'].join('\n'),
+      lines: rows.map((r, i) => ({
+        text: lines[i], ref: `R${i + 1}`,
+        pin: r.s.outcome === 'error' || ['http.server', 'http.client', 'dom.event'].includes(r.s.kind) || pinned.has(r.s.spanId),
+        rank: r.s.durMs + (r.s.fn && nameSet.has(r.s.fn) ? 1e6 : 0),
+      })),
+      tail: [rows.length < chosen.spansFlat.length ? `(${chosen.spansFlat.length - rows.length} more steps in this trace are not listed)` : '', '</runtime_evidence>'].filter(Boolean).join('\n'),
+    },
+    { id: 'flow', priority: 2, text: flowText },
+    { id: 'analysis', priority: 1, text: analysisText },
+    { id: 'executed-or-not comparison', pinned: true, text: stateLines.length ? ['<flow_vs_observed>', ...stateLines, '</flow_vs_observed>'].join('\n') : '' },
+    { id: 'rules', pinned: true, text: RUNTIME_RULES },
+  ];
+  const fit = fitEvidence(sections, budgetTokens);
+  const context = fit.text;
+  if (fit.droppedRefs.length) refs = refs.filter((r) => !fit.droppedRefs.includes(r.ref));
+  const dropNote = droppedNote(fit.dropped);
 
   const notes = [`Runtime evidence: trace "${chosen.name}" recorded ${recorded.slice(11, 19)} UTC (${chosen.spans} steps${chosen.errors ? `, ${chosen.errors} with errors` : ''}).`];
   const notRun = states.filter((s) => s.state === 'not_run');
@@ -161,7 +210,8 @@ export function buildRuntimeEvidence({ store, question, items = [], element, len
   if (cannot.length) notes.push(`Cannot tell whether these ran (not instrumented): ${cannot.slice(0, 6).map((s) => `\`${s.name}\``).join(', ')}.`);
   if (chosen.staleSpans) notes.push(`${chosen.staleSpans} recorded step(s) refer to code that has changed since. Record again to be sure.`);
   notes.push('One recording shows one run. It does not prove other inputs behave the same.');
-  return { used: true, context, rules: RUNTIME_RULES, refs, trace: { traceId: chosen.traceId, name: chosen.name, t0: chosen.t0, spans: chosen.spans, errors: chosen.errors, staleSpans: chosen.staleSpans || 0 }, states, notes };
+  if (dropNote) notes.push(dropNote);
+  return { used: true, context, rules: RUNTIME_RULES, refs, dropped: fit.dropped, budget: { tokens: fit.used, limit: fit.budget }, trace: { traceId: chosen.traceId, name: chosen.name, t0: chosen.t0, spans: chosen.spans, errors: chosen.errors, staleSpans: chosen.staleSpans || 0 }, states, notes };
 }
 
 /** What a developer sees when there is nothing recorded for a question that asks about runtime. */
