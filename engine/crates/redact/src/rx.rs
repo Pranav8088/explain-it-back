@@ -105,7 +105,7 @@ fn step(n: &Node, c: u16) -> bool {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 struct First {
     ascii: u128,
     high: bool,
@@ -154,6 +154,8 @@ fn first_seq(nodes: &[Node]) -> Option<First> {
     let n = nodes.first()?;
     match n {
         Node::Bol | Node::Eol | Node::WordB(_) | Node::Look { .. } => first_seq(&nodes[1..]),
+        // A group whose every alternative is only an assertion consumes nothing: look past it.
+        Node::Group(_, alts) if alts.iter().all(|a| a.iter().all(|x| matches!(x, Node::Bol | Node::Eol | Node::WordB(_) | Node::Look { .. }))) => first_seq(&nodes[1..]),
         Node::Rep { node, min: 0, .. } => Some(first_node(node)?.union(first_seq(&nodes[1..])?)),
         other => first_node(other),
     }
@@ -287,7 +289,7 @@ impl Parser<'_> {
                 match look {
                     Some((behind, neg)) => {
                         if behind {
-                            assert!(alts.len() == 1 && alts[0].len() == 1 && single(&alts[0][0]), "look-behind must be one character");
+                            assert!(alts.len() == 1 && alts[0].iter().all(single), "look-behind must be a fixed run of single characters");
                         }
                         Node::Look { behind, neg, alts }
                     }
@@ -485,7 +487,8 @@ impl Regex {
                 ((a != b) == *want) && self.matches_here(nodes, i + 1, pos, cx, k)
             }
             Node::Look { behind: true, neg, alts } => {
-                let hit = pos > 0 && step(&alts[0][0], s[pos - 1]);
+                let seq = &alts[0];
+                let hit = pos >= seq.len() && seq.iter().enumerate().all(|(j, nd)| step(nd, s[pos - seq.len() + j]));
                 (hit != *neg) && self.matches_here(nodes, i + 1, pos, cx, k)
             }
             Node::Look { behind: false, neg, alts } => {

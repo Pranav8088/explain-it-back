@@ -294,7 +294,7 @@ export function createDebugger({ ask, onSelect, onCompare, onFlowCompare }) {
     const head = h('div', 'dbg-flow-head');
     head.append(h('div', 'dbg-sub', `Data journey (${plural(journeys.length, 'path')})`));
     if (onFlowCompare) {
-      const t = h('button', 'dbg-cmp dbg-flow-cmp', 'Compare with passing run');
+      const t = h('button', 'dbg-flow-cmp', 'Compare with passing run');
       t.type = 'button';
       t.setAttribute('aria-pressed', String(flowCompare));
       t.title = 'Compare each hop against the previous recording of this entry point';

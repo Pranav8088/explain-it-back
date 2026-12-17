@@ -406,7 +406,11 @@ export async function ask({
 }) {
   const f = fetchImpl || globalThis.fetch;
   // Last gate before anything leaves the process: whatever built the prompt, secrets are removed here too.
-  ({ system, messages } = redactPrompt({ system, messages }));
+  // Server side the Rust engine does this (one batch); in a browser, or without the engine, the JavaScript copy does.
+  if (typeof process !== 'undefined' && process.versions?.node) {
+    const { redactPromptViaEngine } = await import('./engine/redact.js');
+    ({ system, messages } = (await redactPromptViaEngine({ system, messages })).request);
+  } else ({ system, messages } = redactPrompt({ system, messages }));
   const opts = { timeoutMs: timeoutMs || defaultTimeoutMs(proxyUrl || baseUrl), signal, retries, model, sleep };
   const post = (url, hdrs, body) => call(f, url, { method: 'POST', headers: { 'content-type': 'application/json', ...hdrs }, body: JSON.stringify(body) }, opts);
 

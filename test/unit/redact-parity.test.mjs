@@ -68,7 +68,7 @@ const SECRETS = [
   () => `?access_token=${alnum(30)}`,
   () => `PASSWORD=${alnum(12)}PLANTED`,
   () => `export API_KEY=${alnum(32)}`,
-  () => `password: ${pick(['postgres', 'hunter2x', 'Tr0ub4dor', 'letmein99'])}PLANTED`,
+  () => `password: ${pick(['p0stgres', 'hunter2x', 'Tr0ub4dor', 'letmein99'])}PLANTED`,
   () => `"apiKey": "${alnum(28)}"`,
   () => `const password = '${alnum(14)}PLANTED';`,
   () => `client_secret => '${alnum(20)}'`,
@@ -99,7 +99,7 @@ const NEUTRAL = [
   'const user = "ana"; const host = "db";', 'return fetch(`/api/users/${id}/token`)', 'if (!password) throw new Error("password required")', 'config.password = null;',
 ];
 const PII = ['ana.k+test@mail.example.com', 'bob@x.io', 'jane_doe@sub.domain.example.org', 'a@b', '@handle', 'x@y.z.', 'user@@host.com', 'card 4111 1111 1111 1111', 'card 4111-1111-1111-1111', 'acct 1234567890123', 'call +1 (555) 123-4567', 'tel 020 7946 0958', '+44 20 7946 0958', 'ssn 123-45-6789', 'order 100200300', 'ts 1700000000000', 'ver 12.34.56', 'ip 192.168.100.200', 'iban DE89 3704 0044 0532 0130 00', 'a.b@c-d.e-f.gh', '-@-.-', 'é@é.é', 'x@y..z', 'x@.y.z', '1.2@3.4', 'a@b.c.d.e.f.g'];
-const NOISE = ['', ' ', '\t', '\n', '\r\n', 'foo ', ' bar', '// ', '# ', '  ', '"', "'", '`', '(', ')', ',', ';', '{ ', ' }', '\u00a0', 'é', '日本語 ', '😀', ' 😀 ', '\u2028', '\ufeff', '\\n', '\\"', '=', ':', '/', '@'];
+const NOISE = ['', ' ', '\t', '\n', '\r\n', 'foo ', ' bar ', '// ', '# ', '  ', '"', "'", '`', '(', ')', ',', ';', '{ ', ' }', '\u00a0', 'é', '日本語 ', '😀', ' 😀 ', '\u2028', '\ufeff', '\\n ', '\\"', '=', ':', '/', '@'];
 const UNICODE = ['日本語のテキスト', 'Привет, мир', 'مرحبا بالعالم', '😀😃😄😁', 'e\u0301 combining', 'Ünïcödé', '\u200b zero width', 'a\u2028b\u2029c', 'tab\there', '\u00a0nbsp\u00a0', '\ufeffbom', '𝒳𝒴𝒵 astral'];
 
 const rel = (f) => relative(ROOT, f).replace(/\\/g, '/');
@@ -256,13 +256,15 @@ test('text redaction: the engine and JavaScript give identical output and counts
   const changed = js.filter((x, i) => x.text !== corpus[i]).length;
   t.diagnostic(`${corpus.length} texts, ${changed} redacted, ${js.reduce((a, x) => a + x.count, 0)} secrets removed; engine and JavaScript identical`);
   assert.ok(changed > 300, 'the corpus must actually contain secrets');
-  // Security: every secret planted on its own (or alone on a line) is gone from the engine's output. Secrets in odd positions
-  // ("key = password: x" mid-line) are outside the reference rules; there the engine is required to equal JavaScript, which it does above.
-  const alone = SECRETS.flatMap((g) => [g(), `${g()}\n`, `\n${g()}\r\n`]).filter((x) => /PLANTED/.test(x));
-  assert.ok(alone.length > 20);
-  const ar = await redactTextsViaEngine(alone, { client });
-  assert.equal(ar.via, 'rust');
-  const leaks = ar.texts.filter((x) => /PLANTED/.test(x));
+  // Security: no planted secret survives in the engine's output NOR in JavaScript's, wherever it sits in the corpus
+  // (alone, mid-line, in a log sentence, after other text).
+  const planted = corpus.filter((c) => /PLANTED/.test(c));
+  assert.ok(planted.length > 50, `${planted.length} planted cases`);
+  const pr = await redactTextsViaEngine(planted, { client });
+  assert.equal(pr.via, 'rust');
+  const jsLeaks = planted.map((c) => redactSecrets(c).text).filter((x) => /PLANTED/.test(x));
+  const leaks = pr.texts.filter((x) => /PLANTED/.test(x));
+  assert.equal(jsLeaks.length, 0, `planted text survived in ${jsLeaks.length} JavaScript outputs: ${show(jsLeaks[0])}`);
   assert.equal(leaks.length, 0, `planted text survived in ${leaks.length} engine outputs: ${show(leaks[0])}`);
 });
 
@@ -428,4 +430,26 @@ test('speed: engine vs JavaScript on a 5 MB mixed corpus (identical output requi
   const line = `${(size / 1048576).toFixed(1)} MB in ${chunks.length} texts: JavaScript ${jsMs.toFixed(0)} ms, Rust engine ${rustMs.toFixed(0)} ms including process round trips (${(jsMs / rustMs).toFixed(2)}x)`;
   t.diagnostic(line);
   console.log(`# redaction speed, ${line}`);
+});
+
+test('ordinary prose and code that merely mention secret words are left unchanged', async (t) => {
+  const client = await engine();
+  if (!client) return t.skip('no engine binary with redact.*');
+  const prose = [
+    'password: required', 'the password: missing or wrong', 'token: the user token', 'Enter your password: then press enter', 'secret = null', 'login failed, password: invalid',
+    'token: string;', 'const x = { password: string, token: number }', 'password: process.env.DB_PASSWORD', 'apiKey: config.apiKey', 'token = getToken()', 'if (password == confirmPassword) {',
+    'the token: abc', 'secret: 123', 'Reset your password = see docs', 'Invalid token: expired', 'password: <your-password>', 'password: ${PASSWORD}', 'maxTokens: 1024', 'tokens: 12345678', 'passwordField: usernameInput',
+    'Error: password mismatch', 'token: [REDACTED]', 'Use a strong password: at least 12 chars.',
+  ];
+  const r = await redactTextsViaEngine(prose, { client });
+  assert.equal(r.via, 'rust');
+  prose.forEach((p, i) => { assert.equal(redactSecrets(p).text, p, `JavaScript changed: ${p}`); assert.equal(r.texts[i], p, `engine changed: ${p}`); assert.equal(r.counts[i], 0); });
+  // a secret right after a JSON-style escape that was never unescaped ("\\nsk-ant-...") is still found
+  const escaped = [`log\\nsk-ant-api03-${alnum(40)}PLANTED`, `x\\tAKIA${upper(16)}`, `a\\rBearer ${b64u(30)}`, `{"m":"boom\\nghp_${alnum(36)}"}`];
+  const e = await redactTextsViaEngine(escaped, { client });
+  escaped.forEach((p, i) => { assert.ok(!/PLANTED|sk-ant|AKIA|ghp_|Bearer [A-Za-z0-9]/.test(e.texts[i]), `engine kept: ${p}`); assert.equal(e.texts[i], redactSecrets(p).text); });
+  // and the leak this rule closes: a secret-named key with a literal value in the middle of a line
+  const leaks = ['login failed for ana, password: Tr0ub4dor3', 'key = password: hunter22x', 'conn error token=abc123def456 retry', 'x secret: Zx9Qw7Lk2 y', 'ERR api_key = k9f3j2h5g1'];
+  const l = await redactTextsViaEngine(leaks, { client });
+  leaks.forEach((p, i) => { assert.ok(l.texts[i].includes('[REDACTED]') && l.counts[i] >= 1, `engine kept: ${p}`); assert.ok(redactSecrets(p).text.includes('[REDACTED]'), `JavaScript kept: ${p}`); assert.equal(l.texts[i], redactSecrets(p).text); });
 });

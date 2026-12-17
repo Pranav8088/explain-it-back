@@ -287,7 +287,7 @@ pub fn analyze(values: &[Value], cancelled: &dyn Fn() -> bool) -> Option<Value> 
         }
         let own = selfs[i];
         if own >= SLOW_ABS_MS || (own >= SLOW_MIN_MS && root_ms > 0.0 && own / root_ms >= SLOW_SHARE) {
-            let share = if root_ms > 0.0 { format!(" ({}% of its trace)", (own / root_ms * 100.0).round()) } else { String::new() };
+            let share = if root_ms > 0.0 { format!(" ({}% of its trace)", (own / root_ms * 100.0).min(100.0).round()) } else { String::new() };
             anomalies.push((r3(own), key.clone(), "slow", i, format!("{}ms of its own time{share}", r3(own))));
         }
         if let Some(&med) = medians.get(&key) {

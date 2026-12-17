@@ -1,7 +1,7 @@
 // mikiwame dashboard: boot, state, polling, tabs and the contract with the centre panels (widget/app/panels.js).
 // All data comes from the server's /explain routes. Nothing here is sample data.
 import { createAiPanel } from './ai-panel.js';
-import { CARDS, TABS, TAB_CARDS, buildShell } from './shell.js';
+import { TAB_PANEL, buildShell } from './shell.js';
 import { createApi, createStore, h, makeHeaders, serverBase, storeToken } from './state.js';
 
 const THEME_KEY = 'mikiwame:theme';
@@ -54,13 +54,13 @@ document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && root.dat
 // ---------- navigation (the hash keeps a view and tab linkable) ----------
 const VIEWS = ['investigation', 'graph', 'settings', 'about'];
 function setView(view) { if (VIEWS.includes(view)) { store.set({ view }); writeHash(); } }
-function setTab(tab) { if (TAB_CARDS[tab]) { store.set({ tab, view: 'investigation' }); writeHash(); } }
+function setTab(tab) { if (TAB_PANEL[tab]) { store.set({ tab, view: 'investigation' }); writeHash(); } }
 function writeHash() { const v = state.view === 'investigation' ? `investigation/${state.tab}` : state.view; if (location.hash !== `#${v}`) history.replaceState(null, '', `#${v}`); }
 function readHash() {
   const [v, t] = location.hash.slice(1).split('/');
   const patch = {};
   if (VIEWS.includes(v)) patch.view = v;
-  if (t && TAB_CARDS[t]) patch.tab = t;
+  if (t && TAB_PANEL[t]) patch.tab = t;
   if (Object.keys(patch).length) store.set(patch);
 }
 addEventListener('hashchange', readHash);
@@ -91,20 +91,26 @@ async function loadPanels() {
     if (++panelTries < 15) setTimeout(loadPanels, 4000);
   }
 }
-function mountTab() {
+async function mountTab() {
   for (const fn of cleanups) { try { fn(); } catch { /* a panel's cleanup must not break the page */ } }
   cleanups = [];
-  const bodies = shell.layout(state.tab);
-  for (const [id, body] of Object.entries(bodies)) {
-    const mount = panels?.[CARDS[id].fn];
-    if (typeof mount !== 'function') { body.append(h('p', 'muted loading-panels', panels ? 'This panel is not available in this build.' : 'Loading panels…')); continue; }
-    try {
-      const out = mount(body, ctx);
-      if (typeof out === 'function') cleanups.push(out);
-    } catch (e) {
-      console.error(`mikiwame: the ${CARDS[id].title} panel failed`, e);
-      body.replaceChildren(h('p', 'muted', `The ${CARDS[id].title} panel could not be drawn: ${e.message}`));
-    }
+  const tab = state.tab;
+  const body = shell.layout(tab);
+  const kind = TAB_PANEL[tab];
+  let mount = panels?.[kind];
+  if (kind === 'flow' && panels) { // the flow diagram alone: its factory is exported by the panel module
+    try { const { createFlowPanel } = await import('./flow-panel.js'); mount = (el, c) => { const p = createFlowPanel(c); p.el.classList.add('pn-full'); el.replaceChildren(p.el); const off = c.subscribe((s) => p.update(s || c.state)); p.update(c.state); return () => { off(); p.destroy(); }; }; } catch { mount = null; }
+  }
+  if (state.tab !== tab) return; // the tab changed while the module loaded
+  if (typeof mount !== 'function') { body.append(h('p', 'muted loading-panels', panels ? 'This panel is not available in this build.' : 'Loading panels\u2026')); return; }
+  try {
+    const out = mount(body, ctx);
+    if (typeof out === 'function') cleanups.push(out);
+    else if (typeof out?.destroy === 'function') cleanups.push(() => out.destroy());
+    queueMicrotask(() => store.set({})); // panels draw on change: give the new ones the current state
+  } catch (e) {
+    console.error('mikiwame: a panel failed', e);
+    body.replaceChildren(h('p', 'muted', `This panel could not be drawn: ${e.message}`));
   }
 }
 
@@ -189,14 +195,15 @@ async function loadGraphReport() {
 // ---------- drawing ----------
 let last = { view: null, tab: null, config: '', flow: null };
 store.subscribe((s) => {
+  const prev = last;
+  last = { view: s.view, tab: s.tab, config: s.config, flow: s.flow };
   shell.render(s, { elapsed: elapsed() });
-  if (s.view !== last.view || (s.view !== 'investigation' && (s.flow !== last.flow || !same(s.config, last.config)))) {
+  if (s.view !== prev.view || (s.view !== 'investigation' && (s.flow !== prev.flow || !same(s.config, prev.config)))) {
     if (s.view === 'graph') { shell.renderGraph(s, { report: graphReport }); loadGraphReport(); }
     if (s.view === 'settings') shell.renderSettings(s);
     if (s.view === 'about') shell.renderAbout(s);
   }
-  if (s.view === 'investigation' && (s.tab !== last.tab || last.view !== 'investigation')) mountTab();
-  last = { view: s.view, tab: s.tab, config: s.config, flow: s.flow };
+  if (s.view === 'investigation' && (s.tab !== prev.tab || prev.view !== 'investigation')) mountTab();
 });
 
 // ---------- boot ----------
@@ -210,4 +217,3 @@ setInterval(pollTraces, POLL_MS);
 setInterval(pollAutopilot, POLL_MS);
 setInterval(pollConfig, 20_000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { pollTraces(); pollAutopilot(); } });
-void TABS;

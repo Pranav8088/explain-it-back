@@ -107,6 +107,54 @@ pub fn inline_kv(s: &[u16], from: usize) -> Option<Vec<usize>> {
     None
 }
 
+/// `/(?<![\w.-])([A-Za-z_][\w.-]{0,60})([ \t]{0,10}[:=][ \t]{0,10})([^\s&;,'"`<>\\]{4,300})/g`, one match. (The value also excludes brackets and braces, so code such as `token = req.headers[x]` is left alone.)
+pub fn spaced_kv(s: &[u16], from: usize) -> Option<Vec<usize>> {
+    let key = |c: u16| word(c) || c == 0x2E || c == 0x2D;
+    let n = s.len();
+    let mut i = from;
+    while i < n {
+        if !key(s[i]) {
+            i += 1;
+            continue;
+        }
+        let a = i;
+        let mut e = i;
+        while e < n && key(s[e]) {
+            e += 1;
+        }
+        i = e;
+        let starts_run = a == 0 || !key(s[a - 1]);
+        if !starts_run || !(matches!(s[a], 0x41..=0x5A | 0x61..=0x7A | 0x5F)) || e - a > 61 {
+            continue;
+        }
+        let mut j = e;
+        let mut k = 0;
+        while k < 10 && j < n && blank(s[j]) {
+            j += 1;
+            k += 1;
+        }
+        if j >= n || (s[j] != 0x3A && s[j] != 0x3D) {
+            continue;
+        }
+        j += 1;
+        let mut k = 0;
+        while k < 10 && j < n && blank(s[j]) {
+            j += 1;
+            k += 1;
+        }
+        let val = |c: u16| !is_space(c) && !matches!(c, 0x26 | 0x3B | 0x2C | 0x27 | 0x22 | 0x60 | 0x3C | 0x3E | 0x5C | 0x28 | 0x29 | 0x5B | 0x5D | 0x7B | 0x7D);
+        let mut d = 0;
+        while d < 300 && j + d < n && val(s[j + d]) {
+            d += 1;
+        }
+        if d < 4 {
+            continue;
+        }
+        return Some(vec![a, j + d, a, e, e, j, j, j + d]);
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -120,9 +168,9 @@ mod tests {
         }
     }
 
-    const TOKENS: [&str; 40] = [
+    const TOKENS: [&str; 46] = [
         "password", "token", "apiKey", "key", "a", "b", "_", "$", ".", "-", "1", "9", "=", ":", "=>", ":=", "\"", "'", "`", " ", "\t", "\n", "\r", "x", "secretvalue", "hunter2", "&", ";", ",", "<", ">", "\\", "é", "😀", "\u{2028}", "\u{a0}",
-        "aaaaaaaaaaaaaaaaaaaa", "0123456789", "[REDACTED]", "ab",
+        "aaaaaaaaaaaaaaaaaaaa", "0123456789", "[REDACTED]", "ab", "(", ")", "[", "]", "{", "}",
     ];
 
     fn fuzz(re: &Regex, fast: fn(&[u16], usize) -> Option<Vec<usize>>, seed: u64, long: bool) {
@@ -152,6 +200,13 @@ mod tests {
         let re = Regex::new(r#"([A-Za-z_$][\w$.-]{0,80})(["']?[ \t]{0,10}(?:=>|:=|[:=])[ \t]{0,10})(["'`])([^"'`\r\n]{4,500}?)\3"#, "");
         fuzz(&re, quoted_kv, 1, true);
         fuzz(&re, quoted_kv, 2, false);
+    }
+
+    #[test]
+    fn spaced_kv_matches_the_pattern() {
+        let re = Regex::new(r#"(?<![\w.-])([A-Za-z_][\w.-]{0,60})([ \t]{0,10}[:=][ \t]{0,10})([^\s&;,'"`<>\\()\[\]{}]{4,300})"#, "");
+        fuzz(&re, spaced_kv, 5, true);
+        fuzz(&re, spaced_kv, 6, false);
     }
 
     #[test]

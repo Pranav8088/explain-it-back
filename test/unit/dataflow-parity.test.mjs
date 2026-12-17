@@ -16,13 +16,13 @@ function fixtures() {
   const out = {};
   { // a field dropped between two methods, then a string -> number change further down
     const root = call(null, 'handler', [obj(['email', 'name', 'age'], { age: str(2, '42') })]);
-    const mid = call(root, 'validate', [obj(['name', 'age'], { age: str(2, '42') })], obj(['ok']));
-    const leaf = call(mid, 'save', [obj(['name', 'age'], { age: { t: 'number', v: 42 } })], obj(['id', 'name']));
+    const mid = call(root, 'handler', [obj(['name', 'age'], { age: str(2, '42') })], obj(['ok']));
+    const leaf = call(mid, 'handler', [obj(['name', 'age'], { age: { t: 'number', v: 42 } })], obj(['id', 'name']));
     out.dropped = [root, mid, leaf];
   }
   { // a value became null, an array became empty, and the error that follows
     const root = call(null, 'checkout', [obj(['user', 'items'], { user: obj(['role'], { role: str(5, 'admin') }), items: { t: 'array', n: 3, of: 'object' } })]);
-    const kid = call(root, 'price', [obj(['user', 'items'], { user: obj(['role'], { role: { t: 'null' } }), items: { t: 'array', n: 0 } })], { t: 'number' });
+    const kid = call(root, 'checkout', [obj(['user', 'items'], { user: obj(['role'], { role: { t: 'null' } }), items: { t: 'array', n: 0 } })], { t: 'number' });
     const boom = call(root, 'charge', [{ t: 'number' }], undefined, { outcome: 'error', error: { name: 'TypeError', message: 'bad' } });
     out.nullAndEmpty = [root, kid, boom];
   }
@@ -49,6 +49,18 @@ function fixtures() {
   return out;
 }
 
+test('different methods are never compared by argument position (controller(req, res) -> service(email, password))', () => {
+  const ctl = call(null, 'loginController', [obj(['body', 'headers'], { body: obj(['email']) }), obj(['status'])], obj(['ok']));
+  const svc = call(ctl, 'authenticate', [str(12, 'a@b.c'), str(8)], obj(['id']));
+  const r = analyzeDataflowJs([ctl, svc]);
+  assert.deepEqual(r.divergences, []);
+  assert.equal(r.first, null);
+  // The same value as a capture is compared: that is what tracepoints give.
+  const cap = (id, shape) => span({ parentId: ctl.spanId, kind: 'logpoint', name: `logpoint ${id}`, file: 'auth.js', durMs: 0, attrs: { captures: { email: shape } } });
+  const c = analyzeDataflowJs([ctl, cap('auth.js:3', str(12)), cap('repo.js:9', { t: 'undefined' })]);
+  assert.deepEqual(kinds(c), ['capture.email:type']);
+});
+
 const engine = async () => {
   const client = getEngineClient();
   if (!client) return null;
@@ -61,9 +73,9 @@ test('reference semantics: each rule fires on its fixture and clean runs stay cl
   const f = fixtures();
   const dropped = analyzeDataflowJs(f.dropped);
   assert.deepEqual(kinds(dropped), ['arg0.email:disappeared', 'arg0.age:type']);
-  assert.equal(dropped.first.key, 'validate.js#validate');
+  assert.equal(dropped.first.key, 'handler.js#handler');
   const ne = analyzeDataflowJs(f.nullAndEmpty);
-  assert.deepEqual(kinds(ne).sort(), ['arg0.items:became-empty', 'arg0.user.role:became-null', 'arg0:type']); // `charge` is called with a number where its caller held an object
+  assert.deepEqual(kinds(ne).sort(), ['arg0.items:became-empty', 'arg0.user.role:became-null']); // `charge(number)` is not compared with `checkout(object)`: different methods
   assert.ok(ne.first.score >= 65);
   const rc = analyzeDataflowJs(f.returnsAndCaptures);
   assert.deepEqual(kinds(rc), ['ret:length', 'capture.items:became-empty']);

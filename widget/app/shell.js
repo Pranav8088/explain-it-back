@@ -16,16 +16,8 @@ const NAV = [
   { id: 'settings', label: 'Settings', icon: 'gear' },
   { id: 'about', label: 'About', icon: 'info' },
 ];
-/** Which mount function fills which card, and the card's heading. */
-export const CARDS = {
-  flow: { title: 'Execution Flow', fn: 'mountOverview' },
-  requests: { title: 'API Requests', fn: 'mountRequests' },
-  source: { title: 'Source Reference', fn: 'mountSource' },
-  timeline: { title: 'Performance Timeline', fn: 'mountTimeline' },
-  evidence: { title: 'Evidence', fn: 'mountEvidence' },
-};
-/** What each tab shows: Overview is the four-card dashboard; the others show one panel full width. */
-export const TAB_CARDS = { overview: ['flow', 'requests', 'source', 'timeline'], flow: ['flow'], api: ['requests'], source: ['source'], timeline: ['timeline'], evidence: ['evidence'] };
+/** What each tab mounts: a function of panels.js, or the flow diagram on its own. Overview is the whole dashboard grid. */
+export const TAB_PANEL = { overview: 'mountOverview', flow: 'flow', api: 'mountRequests', source: 'mountSource', timeline: 'mountTimeline', evidence: 'mountEvidence' };
 
 const row = (k, v, cls) => { const r = h('div', 'kv-row'); r.append(h('dt', null, k), h('dd', cls, v)); return r; };
 const list = (rows) => { const d = h('dl', 'kv'); for (const [k, v, c] of rows) d.append(row(k, v, c)); return d; };
@@ -338,23 +330,13 @@ export function buildShell(root, { aiEl, on }) {
       v.append(h('p', 'muted', 'Everything on this page is computed on your machine from your own recordings. For setup and the full guide, read README.md in the mikiwame package.'));
     },
 
-    /** Builds the cards of a tab into the tab panel and returns {cardId: bodyElement}. */
+    /** Empties the tab panel for a tab and returns the element the panel is mounted into. */
     layout(tab) {
       tabpanel.replaceChildren();
       tabpanel.dataset.tab = tab;
-      const bodies = {};
-      for (const id of TAB_CARDS[tab]) {
-        const card = h('section', `card card--${id}`);
-        card.setAttribute('aria-labelledby', `card-${id}-t`);
-        const t = h('h2', 'card-title', CARDS[id].title);
-        t.id = `card-${id}-t`;
-        const body = h('div', 'card-body');
-        body.dataset.panel = id;
-        card.append(t, body);
-        tabpanel.append(card);
-        bodies[id] = body;
-      }
-      return bodies;
+      const body = h('div', 'tab-body');
+      tabpanel.append(body);
+      return body;
     },
     /** The clock only: cheap enough to run every second. */
     tick(elapsed) { if (pill.dataset.active === 'true') pillTime.textContent = fmtClock(elapsed); },

@@ -150,9 +150,6 @@ dependencies = [
 [[package]]
 name = "eib-redact"
 version = "0.1.0"
-dependencies = [
- "serde_json",
-]
 
 [[package]]
 name = "eib-runtime"

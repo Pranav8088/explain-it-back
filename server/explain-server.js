@@ -13,6 +13,7 @@ import { ask, askTurn, classifyLLMError, supportsTools } from '../src/llm.js';
 import { retrieveForDev, overviewContext } from '../src/retrieve.js';
 import { LENSES, devSystemPrompt, overviewSystemPrompt } from '../src/prompts.js';
 import { redact, redactPrompt, redactSecrets, registerSensitiveNames } from '../src/redact.js';
+import { redactPromptViaEngine } from '../src/engine/redact.js';
 import { ConsentRequired, createConsentStore, disclosure, providerIdentity, summarizePayload } from '../src/consent.js';
 import { checkCitations } from '../src/citations.js';
 import { KnowledgeEngine, contextProfile, hasKnowledge, openKnowledge } from '../src/knowledge/index.js';
@@ -64,9 +65,18 @@ const STATIC = {
   'widget/app/ai-panel.js': 'widget/app/ai-panel.js',
   'widget/app/state.js': 'widget/app/state.js',
   'widget/app/app.css': 'widget/app/app.css',
+  'widget/app/panels.js': 'widget/app/panels.js',
+  'widget/app/panels.css': 'widget/app/panels.css',
+  'widget/app/dom.js': 'widget/app/dom.js',
+  'widget/app/flow-panel.js': 'widget/app/flow-panel.js',
+  'widget/app/requests-panel.js': 'widget/app/requests-panel.js',
+  'widget/app/source-panel.js': 'widget/app/source-panel.js',
+  'widget/app/timeline-panel.js': 'widget/app/timeline-panel.js',
+  'widget/app/evidence-panel.js': 'widget/app/evidence-panel.js',
+  'widget/app/highlight.js': 'widget/app/highlight.js',
 };
 // The full-page dashboard (GET /explain/app): a static shell with no data in it; its script fetches every number.
-const appShell = (base) => '<!doctype html>\n<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="dark light"><title>mikiwame</title><link rel="stylesheet" href="' + base + '/widget/app/app.css"></head><body><div id="app"></div><script type="module" src="' + base + '/widget/app/app.js"></script></body></html>\n';
+const appShell = (base) => '<!doctype html>\n<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="color-scheme" content="dark light"><title>mikiwame</title><link rel="stylesheet" href="' + base + '/widget/app/app.css"><link rel="stylesheet" href="' + base + '/widget/app/panels.css"></head><body><div id="app"></div><script type="module" src="' + base + '/widget/app/app.js"></script></body></html>\n';
 const APP_CSP = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 const STATIC_TYPES = { '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8' };
 const MAX_BODY = 200_000;
@@ -385,8 +395,8 @@ export function createExplainHandler(o = {}) {
     const model = async (args, turn = false) => {
       if (ctx.preview) {
         // Preview: capture what would be sent, after redaction, and send nothing.
-        const n = redactSecrets(args.system).count + (args.messages || []).reduce((a, m) => a + redactSecrets(m?.content).count, 0);
-        throw new PreviewCaptured(redactPrompt(args), n);
+        const { request, count } = await redactPromptViaEngine(args);
+        throw new PreviewCaptured(request, count);
       }
       // Checked before EVERY model call (a repair call is a second call): revocation takes effect immediately.
       if (enforceConsent) consent.authorize(identity, { ticket: ctx.ticket });
@@ -394,7 +404,7 @@ export function createExplainHandler(o = {}) {
         ctx.onReset?.(); // a second call (a repair) starts the answer over
         const result = turn
           ? await askTurn({ ...llm, ...args, signal: ctrl.signal }) // a tool-calling step; askTurn redacts the whole conversation itself
-          : await askFn({ ...redactPrompt(args), signal: ctrl.signal, ...(ctx.onDelta ? { onDelta: ctx.onDelta } : {}) });
+          : await askFn({ ...(await redactPromptViaEngine(args)).request, signal: ctrl.signal, ...(ctx.onDelta ? { onDelta: ctx.onDelta } : {}) });
         lastLiveCheck = { ok: true, status: 'ready' };
         return result;
       } catch (e) {

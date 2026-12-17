@@ -13,7 +13,9 @@
 //! * A shape is flattened into paths: `arg<N>`, `ret`, `capture.<name>`, then `.<key>` for each object key (from `keys`
 //!   and `props`), down to 4 levels below the root. A key known only from `keys` has the shape `{"t":"present"}`.
 //! * Predecessor of a hop:
-//!   - `arg<N>`: the same root in the nearest ancestor (at most 64 levels up) that has an `arg<N>`. A path present
+//!   - `arg<N>`: the same root in the nearest ancestor (at most 64 levels up) with the SAME method key that has an
+//!     `arg<N>` (a re-entered method). Different methods are never compared by position: they have different
+//!     parameters. A path present
 //!     there but missing here, while the container here is an object whose key list is complete, is a `disappeared`
 //!     hop. A path present here but not there is `appeared`.
 //!   - `capture.<name>`: the previous capture of the same name under the same root, compared like an argument.
@@ -350,9 +352,10 @@ fn base_score(change: &str) -> u32 {
 fn label(e: Option<&Entry>) -> String {
     match e {
         None => "missing".to_string(),
-        Some(e) => match e.n {
-            Some(n) => format!("{}({n})", e.t),
-            None => e.t.clone(),
+        Some(e) => match (e.shape.get("class").and_then(Value::as_str), e.n) {
+            (Some(class), _) => class.to_string(),
+            (None, Some(n)) => format!("{}({n})", e.t),
+            (None, None) => e.t.clone(),
         },
     }
 }
@@ -364,7 +367,7 @@ fn phrase(change: &str, p: &Entry, c: Option<&Entry>) -> String {
         "became-null" => "became null".into(),
         "became-empty" => "became empty".into(),
         "length" => "got shorter".into(),
-        _ => format!("lost keys {}", c.map(|c| lost_keys(p, c)).unwrap_or_default().join(", ")),
+        _ => format!("lost {} key(s)", c.map_or(0, |c| lost_keys(p, c).len())),
     }
 }
 
@@ -550,9 +553,11 @@ pub fn dataflow(values: &[Value], base: Option<&[Value]>, cancelled: &dyn Fn() -
                 let mut cur = s.parent;
                 for _ in 0..MAX_UP {
                     let Some(a) = cur else { break };
-                    if let Some((_, f)) = m.spans[a].args.iter().find(|(i, _)| i == idx) {
-                        prev = Some((a, f));
-                        break;
+                    if m.spans[a].key == s.key {
+                        if let Some((_, f)) = m.spans[a].args.iter().find(|(i, _)| i == idx) {
+                            prev = Some((a, f));
+                            break;
+                        }
                     }
                     cur = m.spans[a].parent;
                 }
@@ -619,11 +624,11 @@ mod tests {
     fn a_field_dropped_between_two_methods_is_the_first_divergence() {
         let spans = vec![
             sp("a", None, "handler", 1, json!([obj(&["email", "name"])]), Value::Null),
-            sp("b", Some("a"), "save", 2, json!([obj(&["name"])]), Value::Null),
+            sp("b", Some("a"), "handler", 2, json!([obj(&["name"])]), Value::Null),
         ];
         let r = run(&spans, None);
         assert_eq!(kinds(&r), ["arg0.email:disappeared"]);
-        assert_eq!(r["first"]["key"], "a.js#save");
+        assert_eq!(r["first"]["key"], "a.js#handler");
         assert_eq!(r["first"]["before"], json!({ "t": "present" }));
         assert!(r["first"]["after"].is_null());
         // The surviving key forms a journey with a clean second hop; the container reports its lost key only as `keys` change.
@@ -636,7 +641,7 @@ mod tests {
     fn type_change_null_and_empty_are_divergences_but_value_and_appeared_are_not() {
         let p = json!({ "t": "object", "n": 4, "keys": ["age", "tags", "role", "id"], "props": { "age": { "t": "string", "n": 2, "v": "42" }, "tags": { "t": "array", "n": 3 }, "role": { "t": "string", "n": 5, "v": "admin" }, "id": { "t": "number", "v": 1 } } });
         let c = json!({ "t": "object", "n": 4, "keys": ["age", "tags", "role", "id"], "props": { "age": { "t": "number", "v": 42 }, "tags": { "t": "array", "n": 0 }, "role": { "t": "null" }, "id": { "t": "number", "v": 2 } } });
-        let spans = vec![sp("a", None, "f", 1, json!([p]), Value::Null), sp("b", Some("a"), "g", 2, json!([c]), Value::Null)];
+        let spans = vec![sp("a", None, "f", 1, json!([p]), Value::Null), sp("b", Some("a"), "f", 2, json!([c]), Value::Null)];
         let r = run(&spans, None);
         let ks = kinds(&r);
         assert!(ks.contains(&"arg0.age:type".to_string()) && ks.contains(&"arg0.role:became-null".to_string()) && ks.contains(&"arg0.tags:became-empty".to_string()));
@@ -651,15 +656,15 @@ mod tests {
     fn arrays_getting_shorter_and_lost_keys_at_depth_are_flagged() {
         let spans = vec![
             sp("a", None, "f", 1, json!([{ "t": "array", "n": 5 }]), json!({ "t": "array", "n": 1 })),
-            sp("b", Some("a"), "g", 2, json!([{ "t": "array", "n": 2 }]), json!({ "t": "array", "n": 5 })),
+            sp("b", Some("a"), "f", 2, json!([{ "t": "array", "n": 2 }]), json!({ "t": "array", "n": 5 })),
         ];
         let r = run(&spans, None);
         assert_eq!(kinds(&r), ["ret:length", "arg0:length"]);
-        let grow = vec![sp("a", None, "f", 1, json!([{ "t": "array", "n": 1 }]), Value::Null), sp("b", Some("a"), "g", 2, json!([{ "t": "array", "n": 9 }]), Value::Null)];
+        let grow = vec![sp("a", None, "f", 1, json!([{ "t": "array", "n": 1 }]), Value::Null), sp("b", Some("a"), "f", 2, json!([{ "t": "array", "n": 9 }]), Value::Null)];
         assert!(run(&grow, None)["divergences"].as_array().unwrap().is_empty());
         // Four levels down, a lost key is reported as `keys` because the next level is not expanded.
         let deep = |keys: &[&str]| json!({ "t": "object", "n": 1, "keys": ["a"], "props": { "a": { "t": "object", "n": 1, "keys": ["b"], "props": { "b": { "t": "object", "n": 1, "keys": ["c"], "props": { "c": { "t": "object", "n": 1, "keys": ["d"], "props": { "d": obj(keys) } } } } } } } });
-        let spans = vec![sp("a", None, "f", 1, json!([deep(&["x", "y"])]), Value::Null), sp("b", Some("a"), "g", 2, json!([deep(&["x"])]), Value::Null)];
+        let spans = vec![sp("a", None, "f", 1, json!([deep(&["x", "y"])]), Value::Null), sp("b", Some("a"), "f", 2, json!([deep(&["x"])]), Value::Null)];
         assert_eq!(kinds(&run(&spans, None)), ["arg0.a.b.c.d:keys"]);
     }
 
@@ -676,6 +681,26 @@ mod tests {
         ];
         let r = run(&wrap, None);
         assert!(r["divergences"].as_array().unwrap().is_empty(), "a wrapper returning less than its callee is normal: {r}");
+    }
+
+    #[test]
+    fn different_methods_are_not_compared_by_argument_position() {
+        // A controller taking (req, res) calling a service taking (email, password): different parameters, not a flow.
+        let spans = vec![
+            sp("a", None, "controller", 1, json!([obj(&["body", "headers"]), obj(&["status"])]), Value::Null),
+            sp("b", Some("a"), "service", 2, json!([{ "t": "string", "n": 5 }, { "t": "string", "n": 8 }]), Value::Null),
+        ];
+        let r = run(&spans, None);
+        assert!(r["divergences"].as_array().unwrap().is_empty() && r["first"].is_null(), "{r}");
+    }
+
+    #[test]
+    fn reasons_name_classes_and_do_not_dump_key_lists() {
+        let inst = |class: &str, t: &str| json!({ "t": t, "n": 2, "keys": ["secretKey", "other"], "class": class });
+        let spans = vec![sp("a", None, "f", 1, Value::Null, json!({ "t": "null" })), sp("b", Some("a"), "g", 2, Value::Null, inst("User", "object"))];
+        let r = run(&spans, None);
+        let reason = r["first"]["reason"].as_str().unwrap();
+        assert!(reason.contains("User -> null") && !reason.contains("secretKey"), "{reason}");
     }
 
     #[test]
@@ -714,12 +739,12 @@ mod tests {
         late["outcome"] = json!("error");
         let spans = vec![
             sp("a", None, "root", 1, json!([{ "t": "string", "n": 4 }]), Value::Null),
-            sp("b", Some("a"), "early", 2, json!([{ "t": "number" }]), Value::Null),
+            sp("b", Some("a"), "root", 2, json!([{ "t": "number" }]), Value::Null),
             late,
         ];
         let r = run(&spans, None);
-        // early: the arg changed type; its next span `late` is in error. late: arg compared with the nearest ancestor `a`.
-        assert_eq!(r["first"]["key"], "a.js#early");
+        // the re-entered `root` got a number where it held a string; its next span `late` is in error.
+        assert_eq!(r["first"]["key"], "a.js#root");
         assert_eq!(r["first"]["score"], 95);
         assert_eq!(r["divergences"].as_array().unwrap().len(), 1);
     }
@@ -729,7 +754,7 @@ mod tests {
         let secret = json!({ "t": "string", "n": 8, "v": "hunter22", "redacted": true });
         let spans = vec![
             sp("a", None, "f", 1, json!([secret]), Value::Null),
-            sp("b", Some("a"), "g", 2, json!([{ "t": "string", "n": 8, "redacted": true }]), Value::Null),
+            sp("b", Some("a"), "f", 2, json!([{ "t": "string", "n": 8, "redacted": true }]), Value::Null),
             json!(7),
             json!({ "spanId": "x" }),
             json!({ "spanId": "y", "name": "n", "t0": "soon" }),

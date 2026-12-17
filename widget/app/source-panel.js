@@ -11,7 +11,11 @@ export function locationsFor(state, s = {}) {
   const reqs = flow?.requests || [];
   const r = Number.isInteger(s.reqIdx) && reqs[s.reqIdx] ? reqs[s.reqIdx] : primaryRequest(flow);
   const out = [];
-  const push = (key, label, file, line, st) => { if (file && !out.some((o) => o.key === key)) out.push({ key, label, file, line: line || 1, state: st }); };
+  // The source route only takes repository-relative paths. A recorded path may be absolute: map it to a known relative
+  // path it ends with, else leave it out rather than offer a place that cannot be shown.
+  const known = new Set([...(flow?.stages || []).map((x) => x.file), ...reqs.flatMap((q) => [q.frontend?.file, q.backend?.file, q.backend?.handler?.file])].filter((f) => f && !/^([A-Za-z]:|\/)/.test(f)));
+  const rel = (f) => (!f || !/^([A-Za-z]:|\/)/.test(f) ? f : [...known].find((k) => f.replace(/\\/g, '/').endsWith(`/${k}`)) || null);
+  const push = (key, label, file0, line, st) => { const file = rel(file0); if (file && !out.some((o) => o.key === key)) out.push({ key, label, file, line: line || 1, state: st }); };
   if (s.loc?.file) push('stage', s.loc.label || 'Selected step', s.loc.file, s.loc.line, s.loc.state);
   const w = state?.case?.where;
   if (w?.file) push('where', 'Verdict location', w.file, w.line, 'observed');

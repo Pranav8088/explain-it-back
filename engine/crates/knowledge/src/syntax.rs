@@ -418,7 +418,12 @@ impl Ctx<'_> {
     }
 
     fn js_call(&mut self, n: Node) {
-        let Some(f) = n.child_by_field_name("function") else { return };
+        let Some(mut f) = n.child_by_field_name("function") else { return };
+        // `await a.b<T>(x)` parses with the await inside the function field (a grammar quirk with type arguments).
+        while f.kind() == "await_expression" {
+            let Some(inner) = f.named_child(0) else { return };
+            f = inner;
+        }
         match f.kind() {
             "identifier" => {
                 let name = text(f, self.src);
@@ -553,6 +558,12 @@ impl Ctx<'_> {
             _ => None,
         }
     }
+    fn cs_cond_receiver(&self, e: Node) -> Option<String> {
+        if e.kind() == "conditional_access_expression" {
+            return children(e).into_iter().rev().find(|c| c.kind() == "member_binding_expression").and_then(|b| b.child_by_field_name("name")).and_then(|x| self.cs_simple(x));
+        }
+        self.cs_receiver(e)
+    }
     fn cs_simple(&self, nm: Node) -> Option<String> {
         match nm.kind() {
             "identifier" => Some(text(nm, self.src).to_string()),
@@ -596,6 +607,13 @@ impl Ctx<'_> {
                     "member_access_expression" => {
                         let nm = f.child_by_field_name("name");
                         (nm.and_then(|x| self.cs_simple(x)), f.child_by_field_name("expression").and_then(|e| self.cs_receiver(e)), nm.unwrap_or(f))
+                    }
+                    "conditional_access_expression" => {
+                        // `a?.B()` / `a?.b?.C()`: the call is the member binding at the end of the chain; the object is what precedes it.
+                        let bind = children(f).into_iter().rev().find(|c| c.kind() == "member_binding_expression");
+                        let nm = bind.and_then(|b| b.child_by_field_name("name"));
+                        let cond = f.child_by_field_name("condition").and_then(|e| self.cs_cond_receiver(e));
+                        (nm.and_then(|x| self.cs_simple(x)), cond, nm.unwrap_or(f))
                     }
                     "member_binding_expression" => {
                         let nm = f.child_by_field_name("name");
@@ -649,3 +667,4 @@ impl Ctx<'_> {
         names.into_iter().enumerate().map(|(i, nm)| (if nm.len() > 1 && nm.starts_with('I') && nm.as_bytes()[1].is_ascii_uppercase() || i > 0 { "IMPLEMENTS" } else { "EXTENDS" }, nm, "heuristic")).collect()
     }
 }
+

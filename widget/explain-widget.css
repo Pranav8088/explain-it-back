@@ -656,7 +656,7 @@ pre.src { margin: 0; padding: var(--eib-space-3) 0; background: var(--eib-color-
 .dbg-arrow { color: var(--eib-color-fg-subtle); }
 .dbg-step { font-family: var(--eib-font-mono); font-size: var(--eib-font-size-code); }
 .dbg-bar-row { display: flex; align-items: center; gap: var(--eib-space-4); flex-wrap: wrap; }
-.dbg-cmp { margin-left: auto; }
+.dbg-cmp, .dbg-flow-cmp { margin-left: auto; }
 .dbg-th, .dbg-main { display: grid; grid-template-columns: minmax(0, 1fr) 3.2em 4.6em 4.6em 3.4em; grid-template-areas: none; column-gap: var(--eib-space-3); align-items: center; }
 .dbg-th { font-size: var(--eib-font-size-xs); color: var(--eib-color-fg-subtle); padding: 0 var(--eib-space-3); }
 .dbg-th span:not(:first-child), .dbg-num { text-align: right; font-variant-numeric: tabular-nums; }

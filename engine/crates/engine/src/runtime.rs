@@ -87,7 +87,7 @@ mod tests {
         let shape = |keys: &[&str]| json!({ "t": "object", "n": keys.len(), "keys": keys });
         let spans = json!([
             { "traceId": "t", "spanId": "a", "name": "handler", "file": "x.js", "t0": 1, "durMs": 5, "args": [shape(&["email", "name"])] },
-            { "traceId": "t", "spanId": "b", "parentId": "a", "name": "save", "file": "x.js", "t0": 2, "durMs": 2, "args": [shape(&["name"])] },
+            { "traceId": "t", "spanId": "b", "parentId": "a", "name": "handler", "file": "x.js", "t0": 2, "durMs": 2, "args": [shape(&["name"])] },
         ]);
         let replies = exchange(&[
             json!({ "v": 1, "id": 1, "method": "hello", "params": {} }),

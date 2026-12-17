@@ -141,7 +141,7 @@ function qualifies(change, wh, p, c, base) {
   }
 }
 
-const label = (e) => (!e ? 'missing' : e.n !== null ? `${e.t}(${e.n})` : e.t);
+const label = (e) => (!e ? 'missing' : typeof e.shape.class === 'string' ? e.shape.class : e.n !== null ? `${e.t}(${e.n})` : e.t);
 function phrase(change, p, c) {
   switch (change) {
     case 'disappeared': return 'disappeared';
@@ -149,7 +149,7 @@ function phrase(change, p, c) {
     case 'became-null': return 'became null';
     case 'became-empty': return 'became empty';
     case 'length': return 'got shorter';
-    default: return `lost keys ${c ? lostKeys(p, c).join(', ') : ''}`;
+    default: return `lost ${c ? lostKeys(p, c).length : 0} key(s)`;
   }
 }
 const containerOk = (flat, pe) => pe.parent !== null && flat.has(pe.parent) && flat.get(pe.parent).t === 'object' && flat.get(pe.parent).complete;
@@ -244,7 +244,7 @@ export function analyzeDataflowJs(input, base) {
       for (const [idx, flat] of s.args) {
         let prev = null; let cur = s.parent;
         for (let i = 0; i < MAX_UP && cur !== null; i++) {
-          const found = m.spans[cur].args.find(([j]) => j === idx);
+          const found = m.spans[cur].key === s.key ? m.spans[cur].args.find(([j]) => j === idx) : undefined;
           if (found) { prev = { span: cur, flat: found[1] }; break; }
           cur = m.spans[cur].parent;
         }

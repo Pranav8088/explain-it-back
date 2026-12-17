@@ -48,7 +48,7 @@ export function analyzeSpansJs(input) {
     const rootMs = rootOf(s).durMs;
     if (s.outcome === 'error') anomalies.push({ spanId: s.spanId, key, kind: 'error', reason: s.error ? `${s.error.name || 'Error'}: ${s.error.message || ''}` : 'error', score: 1000 });
     const own = selfOf(s);
-    if (own >= SLOW_ABS_MS || (own >= SLOW_MIN_MS && rootMs > 0 && own / rootMs >= SLOW_SHARE)) anomalies.push({ spanId: s.spanId, key, kind: 'slow', reason: `${round(own)}ms of its own time${rootMs > 0 ? ` (${Math.round((own / rootMs) * 100)}% of its trace)` : ''}`, score: round(own) });
+    if (own >= SLOW_ABS_MS || (own >= SLOW_MIN_MS && rootMs > 0 && own / rootMs >= SLOW_SHARE)) anomalies.push({ spanId: s.spanId, key, kind: 'slow', reason: `${round(own)}ms of its own time${rootMs > 0 ? ` (${Math.min(100, Math.round((own / rootMs) * 100))}% of its trace)` : ''}`, score: round(own) });
     const d = durs.get(key);
     const med = median(d);
     if (d.length >= OUTLIER_MIN_CALLS && med > 0 && s.durMs > OUTLIER_FACTOR * med) anomalies.push({ spanId: s.spanId, key, kind: 'outlier', reason: `took ${round(s.durMs)}ms, ${round(s.durMs / med)}x the median ${round(med)}ms of ${d.length} calls`, score: round(s.durMs / med) });

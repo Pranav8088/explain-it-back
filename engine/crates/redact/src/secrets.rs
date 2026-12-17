@@ -26,7 +26,6 @@ struct Pats {
     cookie_redacted_kv: Regex,
     cookie_unredacted: Regex,
     cookie_pair: Regex,
-    template: Regex,
     template2: Regex,
     cred_tpl: Regex,
     cred_auth_redacted: Regex,
@@ -49,7 +48,6 @@ struct Pats {
     // trace/redact.js
     personal_key: Regex,
     sensitive_key: Regex,
-    camel: Regex,
 }
 
 fn pats() -> &'static Pats {
@@ -57,28 +55,28 @@ fn pats() -> &'static Pats {
     P.get_or_init(|| Pats {
         pem: Regex::new(r"-----BEGIN ((?:[A-Z0-9]{1,20} ){0,4})PRIVATE KEY( BLOCK)?-----([\s\S]*?)(-----END \1PRIVATE KEY\2-----|$)", "").needing(&["-----BEGIN"]),
         dsn: Regex::new(r#"\b([a-z][a-z0-9+.-]{1,20}:\/\/)([^\s:@/'"`<>]{0,128}):([^\s/'"`<>]{1,256})@(?=[^\s@/'"`<>])"#, "i").needing(&["://"]),
-        jwt: Regex::new(r"\beyJ[A-Za-z0-9_-]{8,2000}\.eyJ[A-Za-z0-9_-]{8,4000}\.[A-Za-z0-9_-]{8,2000}", "").needing(&["eyJ"]),
-        auth_header: Regex::new(r"\b(Bearer|Basic|Token)([ \t]{1,4})([A-Za-z0-9\-._~+/]{16,2000}=*)", "").needing(&["Bearer", "Basic", "Token"]),
-        cookie_header: Regex::new(r"\b((?:Set-)?Cookie)([ \t]{0,4}:[ \t]{0,4})([^\r\n]{1,4000})", "i").needing(&["cookie"]),
-        cookie_kv: Regex::new(r#"(\b(?:set-)?cookie["']?\]?[ \t]{0,10}(?:=>|:=|[:=])[ \t]{0,10})(["'`])([^"'`\r\n]{3,4000})\2"#, "i").needing(&["cookie"]),
-        cred_header: Regex::new(r"\b(Authorization|Proxy-Authorization|X-Api-Key|X-Auth-Token|X-Access-Token|X-Csrf-Token|X-Xsrf-Token)([ \t]{0,4}:[ \t]{0,4})([^\r\n]{3,1000})", "i").needing(&["authorization", "x-api-key", "x-auth-token", "x-access-token", "x-csrf-token", "x-xsrf-token"]),
-        azure: Regex::new(r"\b(AccountKey|SharedAccessKey|AccessKey)=([A-Za-z0-9+/]{20,200}={0,2})", "").needing(&["Key="]),
+        jwt: Regex::new(r"(?:\b|(?<=\\[nrt]))eyJ[A-Za-z0-9_-]{8,2000}\.eyJ[A-Za-z0-9_-]{8,4000}\.[A-Za-z0-9_-]{8,2000}", "").needing(&["eyJ"]),
+        auth_header: Regex::new(r"(?:\b|(?<=\\[nrt]))(Bearer|Basic|Token)([ \t]{1,4})([A-Za-z0-9\-._~+/]{16,2000}=*)", "").needing(&["Bearer", "Basic", "Token"]),
+        cookie_header: Regex::new(r"(?:\b|(?<=\\[nrt]))((?:Set-)?Cookie)([ \t]{0,4}:[ \t]{0,4})([^\r\n]{1,4000})", "i").needing(&["cookie"]),
+        cookie_kv: Regex::new(r#"((?:\b|(?<=\\[nrt]))(?:set-)?cookie["']?\]?[ \t]{0,10}(?:=>|:=|[:=])[ \t]{0,10})(["'`])([^"'`\r\n]{3,4000})\2"#, "i").needing(&["cookie"]),
+        cred_header: Regex::new(r"(?:\b|(?<=\\[nrt]))(Authorization|Proxy-Authorization|X-Api-Key|X-Auth-Token|X-Access-Token|X-Csrf-Token|X-Xsrf-Token)([ \t]{0,4}:[ \t]{0,4})([^\r\n]{3,1000})", "i").needing(&["authorization", "x-api-key", "x-auth-token", "x-access-token", "x-csrf-token", "x-xsrf-token"]),
+        azure: Regex::new(r"(?:\b|(?<=\\[nrt]))(AccountKey|SharedAccessKey|AccessKey)=([A-Za-z0-9+/]{20,200}={0,2})", "").needing(&["Key="]),
         url_signature: Regex::new(r"([?&](?:sig|signature|X-Amz-Signature|token|access_token|api_key|apikey|key)=)([A-Za-z0-9%+/=._-]{16,1000})", "i").needing(&["sig=", "signature=", "token=", "key="]),
         prefixed: [
-            (r"\bsk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{20,300}", &["sk-"][..]),
-            (r"\b(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,200}", &["sk_live_", "sk_test_", "rk_live_", "rk_test_"]),
-            (r"\b(?:AKIA|ASIA|AGPA|AIDA|AROA|ANPA)[0-9A-Z]{16}\b", &["AKIA", "ASIA", "AGPA", "AIDA", "AROA", "ANPA"]),
-            (r"\bgh[pousr]_[A-Za-z0-9]{30,255}\b", &["ghp_", "gho_", "ghu_", "ghs_", "ghr_"]),
-            (r"\bgithub_pat_[A-Za-z0-9_]{40,255}\b", &["github_pat_"]),
-            (r"\bglpat-[A-Za-z0-9_-]{20,100}", &["glpat-"]),
-            (r"\bxox[abposr]-[A-Za-z0-9-]{10,300}", &["xox"]),
-            (r"\bAIza[0-9A-Za-z_-]{35}\b", &["AIza"]),
-            (r"\bAQ\.[0-9A-Za-z_-]{30,}", &["AQ."]),
-            (r"\bnpm_[A-Za-z0-9]{36}\b", &["npm_"]),
-            (r"\bpypi-[A-Za-z0-9_-]{50,300}", &["pypi-"]),
-            (r"\bhf_[A-Za-z0-9]{30,100}\b", &["hf_"]),
-            (r"\bhttps:\/\/hooks\.slack\.com\/services\/[A-Za-z0-9]+\/[A-Za-z0-9]+\/[A-Za-z0-9]{8,}", &["hooks.slack.com"]),
-            (r"\bSG\.[A-Za-z0-9_-]{16,100}\.[A-Za-z0-9_-]{16,100}", &["SG."]),
+            (r"(?:\b|(?<=\\[nrt]))sk-(?:ant-|proj-|live-|test-)?[A-Za-z0-9_-]{20,300}", &["sk-"][..]),
+            (r"(?:\b|(?<=\\[nrt]))(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,200}", &["sk_live_", "sk_test_", "rk_live_", "rk_test_"]),
+            (r"(?:\b|(?<=\\[nrt]))(?:AKIA|ASIA|AGPA|AIDA|AROA|ANPA)[0-9A-Z]{16}\b", &["AKIA", "ASIA", "AGPA", "AIDA", "AROA", "ANPA"]),
+            (r"(?:\b|(?<=\\[nrt]))gh[pousr]_[A-Za-z0-9]{30,255}\b", &["ghp_", "gho_", "ghu_", "ghs_", "ghr_"]),
+            (r"(?:\b|(?<=\\[nrt]))github_pat_[A-Za-z0-9_]{40,255}\b", &["github_pat_"]),
+            (r"(?:\b|(?<=\\[nrt]))glpat-[A-Za-z0-9_-]{20,100}", &["glpat-"]),
+            (r"(?:\b|(?<=\\[nrt]))xox[abposr]-[A-Za-z0-9-]{10,300}", &["xox"]),
+            (r"(?:\b|(?<=\\[nrt]))AIza[0-9A-Za-z_-]{35}\b", &["AIza"]),
+            (r"(?:\b|(?<=\\[nrt]))AQ\.[0-9A-Za-z_-]{30,}", &["AQ."]),
+            (r"(?:\b|(?<=\\[nrt]))npm_[A-Za-z0-9]{36}\b", &["npm_"]),
+            (r"(?:\b|(?<=\\[nrt]))pypi-[A-Za-z0-9_-]{50,300}", &["pypi-"]),
+            (r"(?:\b|(?<=\\[nrt]))hf_[A-Za-z0-9]{30,100}\b", &["hf_"]),
+            (r"(?:\b|(?<=\\[nrt]))https:\/\/hooks\.slack\.com\/services\/[A-Za-z0-9]+\/[A-Za-z0-9]+\/[A-Za-z0-9]{8,}", &["hooks.slack.com"]),
+            (r"(?:\b|(?<=\\[nrt]))SG\.[A-Za-z0-9_-]{16,100}\.[A-Za-z0-9_-]{16,100}", &["SG."]),
         ]
         .iter()
         .map(|(p, n)| Regex::new(p, "").needing(n))
@@ -89,7 +87,6 @@ fn pats() -> &'static Pats {
         cookie_redacted_kv: Regex::new(r"=\[REDACTED\]", ""),
         cookie_unredacted: Regex::new(r"=[^\s;=]{1,}", ""),
         cookie_pair: Regex::new(r"(^|;\s*)([^=;\s]{1,100})=([^;]*)", ""),
-        template: Regex::new(r"\$\{|\{\{|<%|%\(", ""),
         template2: Regex::new(r"\$\{|\{\{", ""),
         cred_tpl: Regex::new(r"\$\{|\{\{|<%|^[A-Za-z_$][\w.$]*\(.*\)[;,]?$", ""),
         cred_auth_redacted: Regex::new(r"^(Bearer|Basic|Token)\s+\[REDACTED\]$", ""),
@@ -109,7 +106,6 @@ fn pats() -> &'static Pats {
         phone: Regex::new(r"\+?\d[\d\s().-]{8,}\d", ""),
         personal_key: Regex::new(r"^(e-?mail|phone|mobile|ssn|dob|birth\w*|address|first_?name|last_?name|full_?name|card\w*|cvv|iban|passport)$", "i"),
         sensitive_key: Regex::new(r"pass(word|wd)?|secret|token|authorization|cookie|session|credential|bearer|jwt", "i"),
-        camel: Regex::new(r"([a-z0-9])([A-Z])", ""),
     })
 }
 
@@ -267,7 +263,7 @@ pub fn redact_secrets(text: &[u16], custom: &Custom) -> (Vec<u16>, usize) {
             push(o, &[&g(s, c, 1), &g(s, c, 2), &u(":"), &r, &u("@")]);
         }
     });
-    pass!(p.jwt, |c, s, o| {
+    pass!(p.jwt, |_c, _s, o| {
         count += 1;
         o.extend_from_slice(&r);
     });
@@ -325,7 +321,7 @@ pub fn redact_secrets(text: &[u16], custom: &Custom) -> (Vec<u16>, usize) {
         push(o, &[&g(s, c, 1), &r]);
     });
     for re in &p.prefixed {
-        pass!(re, |c, s, o| {
+        pass!(re, |_c, _s, o| {
             count += 1;
             o.extend_from_slice(&r);
         });
@@ -358,6 +354,26 @@ pub fn redact_secrets(text: &[u16], custom: &Custom) -> (Vec<u16>, usize) {
             o.extend_from_slice(&s[c[0]..c[1]]);
         }
     });
+    // SPACED_KV: a match whose key is not secret does not consume its value; scanning resumes right after the key.
+    {
+        let s = std::mem::take(&mut out);
+        let mut next = Vec::with_capacity(s.len());
+        let (mut last, mut from) = (0, 0);
+        while let Some(c) = fast::spaced_kv(&s, from) {
+            let (key, value) = (g(&s, &c, 1), g(&s, &c, 3));
+            if is_secret_name(&String::from_utf16_lossy(&key), custom) && bare_secret_value(&value) {
+                count += 1;
+                next.extend_from_slice(&s[last..c[0]]);
+                push(&mut next, &[&key, &g(&s, &c, 2), &r]);
+                last = c[1];
+                from = c[1];
+            } else {
+                from = c[3];
+            }
+        }
+        next.extend_from_slice(&s[last..]);
+        out = next;
+    }
     if !custom.is_empty() {
         let declared = |k: &[u16]| custom.contains(&squash(&String::from_utf16_lossy(k)));
         pass!(p.declared_quoted, |c, s, o| {

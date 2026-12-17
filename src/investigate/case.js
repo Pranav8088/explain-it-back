@@ -17,13 +17,22 @@ const fnOf = (key) => String(key || '').split(/[#:]/).pop();
 const tick = (s) => `\`${s}\``;
 const at = (file, line) => (file ? `${file}${line ? `:${line}` : ''}` : '');
 
-/** A recorded shape in a few plain words. Never a value: only the type and size. */
-function shapeWords(sh) {
+/** A recorded shape in a few plain words. Never a value, and never the size of a sensitive value: only the kind. */
+export function shapeWords(sh) {
   if (!sh || typeof sh !== 'object') return 'nothing';
   switch (sh.t) {
-    case 'object': return Array.isArray(sh.keys) && sh.keys.length ? `an object with ${sh.keys.slice(0, 6).join(', ')}` : 'an object';
+    case 'object': {
+      if (typeof sh.class === 'string' && sh.class && sh.class !== 'Object') return `${/^[AEIOU]/i.test(sh.class) ? 'an' : 'a'} ${clean(sh.class, 60)} object`;
+      const keys = Array.isArray(sh.keys) ? sh.keys.filter((k) => typeof k === 'string') : [];
+      if (!keys.length) return 'an object';
+      const total = Math.max(keys.length, Number.isInteger(sh.n) ? sh.n : 0);
+      const more = total - 3;
+      return `an object with ${keys.slice(0, 3).join(', ')}${more > 0 ? ` and ${more} more` : ''}`;
+    }
     case 'array': return `a list of ${sh.n ?? '?'}`;
-    case 'string': return sh.n === 0 ? 'an empty string' : 'a string';
+    case 'string': return 'a text value';
+    case 'number': case 'bigint': return 'a number';
+    case 'boolean': return 'a true/false value';
     case 'null': return 'null';
     case 'undefined': return 'undefined';
     case 'present': return 'something';
